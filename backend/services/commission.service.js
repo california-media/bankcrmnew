@@ -5,6 +5,7 @@ const CardProduct = require('../models/CardProduct');
 const LoanProduct = require('../models/LoanProduct');
 const AccountProduct = require('../models/AccountProduct');
 const User = require('../models/User');
+const { isClawedBack } = require('./clawback.service');
 
 async function resolveCommissionAmount({ agency, productType, bank }) {
   if (!agency || !bank) return 0;
@@ -151,6 +152,8 @@ async function resolveGrossCommission(lead) {
 }
 
 async function recalcOnStatusChange(lead) {
+  // A clawed-back lead is locked: never reset 'clawed_back' or re-lock its amounts.
+  if (isClawedBack(lead)) return lead;
   if (lead.status === 'approved') {
     // Lock both gross and agent commission at approval time so figures are
     // visible in admin Payouts immediately. Disbursement re-locks them in

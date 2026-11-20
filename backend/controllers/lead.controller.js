@@ -18,6 +18,7 @@ const XLSX = require('xlsx');
 const CoinTransaction = require('../models/CoinTransaction');
 const { dubaiMonthRange, EARNED_COINS_MATCH } = require('../utils/coins');
 const { maskName, displayName } = require('../utils/coinsShape');
+const { clawbackWindow, planClawback, isClawedBack, CLAWED_BACK_MESSAGE } = require('../services/clawback.service');
 
 const normalizePhone = (p) => {
   const c = String(p).replace(/[\s\-\+\(\)\.]/g, '');
@@ -39,6 +40,7 @@ const POPULATE_FIELDS = [
   { path: 'assignedCpvEmployee', select: 'name email employeeType' },
   { path: 'assignedSalesEmployee', select: 'name email employeeType' },
 ];
+exports.POPULATE_FIELDS = POPULATE_FIELDS;
 
 /**
  * POST /api/leads  (agent)
@@ -605,6 +607,7 @@ exports.updateStatus = async (req, res) => {
         }
       }
     }
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
 
     const allowedFrom = FROM_STATES[status];
     if (allowedFrom && !allowedFrom.includes(lead.status)) {
@@ -666,6 +669,7 @@ exports.undoApproval = async (req, res) => {
     if (req.user.role === 'agency' && String(lead.agency) !== String(req.user._id)) {
       return res.status(403).json({ message: 'This lead is not assigned to you' });
     }
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     if (lead.status !== 'approved') {
       return res.status(400).json({ message: 'Only approved leads can be moved back' });
     }
@@ -757,6 +761,7 @@ exports.updateLoanAmount = async (req, res) => {
       });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     if (lead.productType !== 'loan') {
       return res.status(400).json({ message: 'This lead is not a loan lead' });
     }
@@ -812,6 +817,7 @@ exports.updateProduct = async (req, res) => {
       allowed = String(lead.assignedSalesEmployee) === String(req.user._id);
     }
     if (!allowed) return res.status(403).json({ message: 'Forbidden' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
 
     const preLockStatuses = ['submitted', 'under_review', 'assigned', 'approved'];
     if (!preLockStatuses.includes(lead.status)) {
@@ -1678,6 +1684,7 @@ exports.setAgentCommission = async (req, res) => {
 
     const lead = await Lead.findById(req.params.id);
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     if (lead.status !== 'approved') {
       return res.status(400).json({ message: 'Agent commission can only be adjusted before disbursement (approved stage only)' });
     }
@@ -2662,7 +2669,7 @@ exports.getOne = async (req, res) => {
       .populate('bank', 'name code hasSpend hasCpv hasActivation')
       .populate('agency', 'name email')
       .populate('agent', 'name email phone')
-      .populate({ path: 'cardProduct', select: 'name cardType commissionBrackets cashbackCategories cardImage benefits feesEligibility keyFeatures additionalBenefits', populate: { path: 'cashbackCategories.category', select: 'name' } })
+      .populate({ path: 'cardProduct', select: `name cardType commissionBrackets cashbackCategories cardImage benefits feesEligibility keyFeatures additionalBenefits${req.user.role === 'agency' ? ' clawbackDays clawbackMonths' : ''}`, populate: { path: 'cashbackCategories.category', select: 'name' } })
       .populate('loanProduct', 'name loanCategory commissionBrackets benefits feesEligibility minSalary maxLoanAmount maxTenure interestRateRange')
       .populate('accountProduct', 'name accountCategory commissionBrackets benefits feesEligibility')
       .populate('employeeStatus', 'label color')
@@ -2692,6 +2699,17 @@ exports.getOne = async (req, res) => {
       delete out.payoutHistory;
       delete out.agentCommissionType;
       delete out.agentCommissionValue;
+    }
+    if (req.user.role === 'agency') {
+      // What the app needs to show the Clawback action. Only the agency's own
+      // refund — never the agent's amount (D17).
+      const win = clawbackWindow(lead, lead.cardProduct, new Date());
+      out.clawback = {
+        allowed: win.allowed,
+        until: win.until ? win.until.toISOString() : null,
+        refund: planClawback(lead, { clawingAgencyId: req.user._id }).agency.refund,
+        paidByAgency: ['agency_paid', 'received'].includes(lead.agencyPaymentStatus),
+      };
     }
     res.json(out);
   } catch (err) {
@@ -3156,6 +3174,7 @@ exports.importLeads = async (req, res) => {
           const existing = await Lead.findOne({ leadNumber: leadNoRaw });
           if (!existing) { fail(`No lead found with Lead No "${leadNoRaw}"`); continue; }
           if (isAgencyImporter && String(existing.agency) !== importerAgencyId) { fail(`Lead No "${leadNoRaw}" does not belong to your agency`); continue; }
+          if (isClawedBack(existing)) { fail(`Lead No "${leadNoRaw}": ${CLAWED_BACK_MESSAGE}`); continue; }
 
           const updateFields = {};
           if (leadData.customerName) updateFields.customerName = leadData.customerName;

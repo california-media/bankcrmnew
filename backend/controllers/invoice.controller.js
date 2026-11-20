@@ -201,7 +201,8 @@ exports.suggestFromLeads = async (req, res) => {
       Invoice.distinct('leads', { ...liveFilter, leads: { $ne: null } }),
       editingId ? Invoice.findById(editingId).select('lead leads').lean() : null,
     ]);
-    const free = { status: { $in: ['approved', 'disbursed'] }, _id: { $nin: [...invoicedSingle, ...invoicedMulti] } };
+    // A clawed-back lead is never billed again.
+    const free = { status: { $in: ['approved', 'disbursed'] }, clawedBackAt: null, _id: { $nin: [...invoicedSingle, ...invoicedMulti] } };
     if (req.query.agency) free.agency = req.query.agency;
     const ownLeadIds = editing ? [editing.lead, ...(editing.leads || [])].filter(Boolean) : [];
     const leads = await Lead.find(ownLeadIds.length ? { $or: [free, { _id: { $in: ownLeadIds } }] } : free)

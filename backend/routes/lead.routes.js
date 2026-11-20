@@ -42,6 +42,8 @@ router.get('/agency', allowEmployeeTypes('coordinator', 'account'), ctrl.listFor
 router.post('/bulk-assign-employee', allowEmployeeTypes('coordinator'), ctrl.bulkAssignEmployee);
 router.post('/bulk-receipt', requireRole('agency'), upload.single('receiptFile'), ctrl.bulkAddReceipt);
 router.patch('/:id/undo-approval', requireRole('admin', 'agency'), ctrl.undoApproval);
+// Agency owner only (not Coordinator / Account Access): the bank took the card's commission back
+router.post('/:id/clawback', requireRole('agency'), require('../controllers/clawback.controller').clawback);
 router.patch('/:id/loan-amount', requireRole('agency', 'employee', 'admin'), ctrl.updateLoanAmount);
 router.patch('/:id/product', requireRole('agency', 'employee', 'admin'), ctrl.updateProduct);
 router.patch('/:id/cpv', requireRole('agency', 'employee', 'admin'), ctrl.updateCpv);

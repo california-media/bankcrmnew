@@ -10,7 +10,7 @@ const LEAD_STATUSES = [
   'disbursed',
 ];
 
-const COMMISSION_STATUSES = ['none', 'pending', 'payable', 'paid'];
+const COMMISSION_STATUSES = ['none', 'pending', 'payable', 'paid', 'clawed_back'];
 
 // Agent-managed conversation/engagement state with the customer. Independent of
 // the agency-side lifecycle in `status`. Default `new_lead` when the lead is
@@ -66,6 +66,13 @@ const leadSchema = new mongoose.Schema(
     holdReleased: { type: Boolean, default: false },
     holdReleasedAt: { type: Date },
     clawbackUntil: { type: Date },
+    // Clawback (bank took the commission back; see services/clawback.service)
+    clawedBackAt: { type: Date },
+    clawbackReason: { type: String, trim: true },
+    clawedBackBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    // Clawback debt recovered out of a hold release / override payout on this lead
+    holdClawbackDeducted: { type: Number, default: 0 },
+    agencyOverrideClawbackDeducted: { type: Number, default: 0 },
     // Admin-set agent commission split
     agentCommissionType: { type: String, enum: ['percentage', 'fixed'], default: 'fixed' },
     agentCommissionValue: { type: Number, default: 0 },
@@ -82,7 +89,7 @@ const leadSchema = new mongoose.Schema(
     // Payout lifecycle for the agency override amount — separate from
     // commissionStatus (the agent's own payout), since MySilah pays these
     // out independently. Mirrors commissionStatus's none/pending/paid states.
-    agencyOverrideStatus: { type: String, enum: ['none', 'pending', 'paid'], default: 'none' },
+    agencyOverrideStatus: { type: String, enum: ['none', 'pending', 'paid', 'clawed_back'], default: 'none' },
     agencyOverridePaidAt: { type: Date },
     // Commission rules this lead is calculated with (see commission.service).
     // Missing = 1 (leads created before super-agent own-lead bonus / loan SA Differ %).
@@ -176,7 +183,9 @@ const leadSchema = new mongoose.Schema(
     savingsAccountOpenNote: { type: String, trim: true },
     savingsFundCreditedDone: { type: Boolean, default: false },
     savingsFundCreditedNote: { type: String, trim: true },
-    agencyPaymentStatus: { type: String, enum: ['pending', 'agency_paid', 'received'], default: 'pending' },
+    // 'refunded' = paid, then credited back to the agency bucket by a clawback;
+    // 'cancelled' = never paid, taken off the bill by a clawback.
+    agencyPaymentStatus: { type: String, enum: ['pending', 'agency_paid', 'received', 'refunded', 'cancelled'], default: 'pending' },
     agencyPaymentReceivedAt: { type: Date },
     agencyPaymentNote: { type: String, trim: true },
     disbursementReceipt: { type: String, trim: true },
@@ -241,6 +250,8 @@ const leadSchema = new mongoose.Schema(
         sentBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
         month: { type: String },
         note: { type: String, trim: true },
+        // Part of the payout taken to repay the recipient's clawback debt
+        clawbackDeducted: { type: Number, default: 0 },
         _id: false,
       },
     ],

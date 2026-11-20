@@ -82,6 +82,10 @@ const userSchema = new mongoose.Schema(
     // Agency-only: overpayment credit pool
     bucketBalance: { type: Number, default: 0 },
 
+    // What this person owes MySilah after a clawback (agents, super agents, referral agencies).
+    // Change only with $inc; payouts cover it first.
+    clawbackDue: { type: Number, default: 0, min: 0 },
+
     // Agency-only: which commission model this agency is on.
     // 'wholesale' (default) = today's existing flow — agency is invoiced for
     // grossCommission and funds its own bucket to pay its agents. Untouched.

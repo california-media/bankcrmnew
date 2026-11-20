@@ -27,6 +27,7 @@ const notificationSchema = new mongoose.Schema(
         // Support tickets (supportTicket.controller.js)
         'support_ticket', 'bank_docs',
         'coins_awarded',
+        'reward_clawed_back',
       ],
       required: true,
     },

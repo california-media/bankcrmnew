@@ -1,6 +1,9 @@
-// Pure clawback rules (no I/O): the period, the window and who loses or owes what.
+// Clawback rules: the period, the window and who loses or owes what (pure), and
+// how a payout repays a person's clawback debt (takeFromDue / payOnLead, I/O).
 // See docs/superpowers/specs/2026-11-20-clawback-design.md in the app repo.
+const mongoose = require('mongoose');
 const { dubaiDayKey } = require('../utils/coins');
+const User = require('../models/User');
 
 const DUBAI_OFFSET_MS = 4 * 60 * 60 * 1000;
 const CLAWED_BACK_MESSAGE = 'This lead was clawed back';
@@ -80,6 +83,53 @@ const splitPayout = (net, due) => {
   return { deducted, sent: money(net) - deducted };
 };
 
+// Takes what `userId` owes MySilah out of a payout of `net`. The debt only goes
+// down by what is still there (conditional $inc, never below 0); if another
+// payout changed it between the read and the write, reads once more and retries.
+// Still racing after that: takes nothing, the debt waits for the next payout.
+const takeFromDue = async (userId, net) => {
+  if (!userId) return splitPayout(net, 0);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const user = await User.findById(userId).select('clawbackDue').lean();
+    const split = splitPayout(net, user?.clawbackDue);
+    if (!split.deducted) return split;
+    const r = await User.updateOne(
+      { _id: userId, clawbackDue: { $gte: split.deducted } },
+      { $inc: { clawbackDue: -split.deducted } },
+    );
+    if (r.matchedCount > 0) return split;
+  }
+  return splitPayout(net, 0);
+};
+
+// Undoes a takeFromDue whose payout did not land.
+const putBackDue = async (userId, amount) => {
+  if (userId && amount > 0) await User.updateOne({ _id: userId }, { $inc: { clawbackDue: amount } });
+};
+
+// The save did not match: the lead was clawed back (or paid) after we read it.
+const isSaveMiss = (err) =>
+  err instanceof mongoose.Error.DocumentNotFoundError || err instanceof mongoose.Error.VersionError;
+
+// Pays `net` to `to` on `lead`: the person's clawback debt is repaid first,
+// `write({ deducted, sent })` records the payout on the lead, and the lead is
+// saved only while it is not clawed back and still in the `expect` state (a
+// clawback can claim it between our read and this write). When the save does
+// not land, the debt taken is put back. Returns the split, or null on a miss.
+const payOnLead = async (lead, { to, net, expect, write }) => {
+  const split = await takeFromDue(to, net);
+  try {
+    write(split);
+    lead.$where = { clawedBackAt: null, ...expect };
+    await lead.save();
+    return split;
+  } catch (err) {
+    await putBackDue(to, split.deducted);
+    if (isSaveMiss(err)) return null;
+    throw err;
+  }
+};
+
 module.exports = {
   CLAWED_BACK_MESSAGE,
   isClawedBack,
@@ -88,4 +138,6 @@ module.exports = {
   clawbackWindow,
   planClawback,
   splitPayout,
+  takeFromDue,
+  payOnLead,
 };

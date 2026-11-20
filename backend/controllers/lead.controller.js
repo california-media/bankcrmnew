@@ -18,7 +18,7 @@ const XLSX = require('xlsx');
 const CoinTransaction = require('../models/CoinTransaction');
 const { dubaiMonthRange, EARNED_COINS_MATCH } = require('../utils/coins');
 const { maskName, displayName } = require('../utils/coinsShape');
-const { clawbackWindow, planClawback, isClawedBack, CLAWED_BACK_MESSAGE } = require('../services/clawback.service');
+const { clawbackWindow, planClawback, isClawedBack, CLAWED_BACK_MESSAGE, payOnLead } = require('../services/clawback.service');
 
 const normalizePhone = (p) => {
   const c = String(p).replace(/[\s\-\+\(\)\.]/g, '');
@@ -1708,14 +1708,53 @@ exports.setAgentCommission = async (req, res) => {
   }
 };
 
+// Notification tail for the part of a payout that repaid a clawback debt.
+const recoveredNote = (deducted) =>
+  (deducted > 0 ? ` · AED ${Number(deducted).toLocaleString()} clawback recovered` : '');
+
+// Why a guarded payout write (payOnLead) did not land: the lead was clawed back
+// after we read it, or someone else already paid it.
+const payoutMissMessage = async (leadId, notReady) =>
+  ((await Lead.exists({ _id: leadId, clawedBackAt: { $ne: null } })) ? CLAWED_BACK_MESSAGE : notReady);
+
+// One "Commission Paid" notification per agent for a bulk payout. `paid` is
+// [{ lead, deducted }]; the total is what the agent received.
+const notifyAgentsPaid = async (paid, actorId) => {
+  try {
+    const agentMap = {};
+    for (const { lead: l, deducted } of paid) {
+      const id = String(l.agent);
+      if (!agentMap[id]) agentMap[id] = { count: 0, total: 0, deducted: 0 };
+      agentMap[id].count += 1;
+      agentMap[id].total += (l.commission || 0) - deducted;
+      agentMap[id].deducted += deducted;
+    }
+    await Promise.all(
+      Object.entries(agentMap).map(([agentId, { count, total, deducted }]) =>
+        createAndEmit(
+          [agentId],
+          {
+            type: 'commission_paid',
+            title: 'Commission Paid',
+            body: `${count} commission(s) paid — AED ${Number(total).toLocaleString()} total${recoveredNote(deducted)}`,
+          },
+          actorId,
+        )
+      )
+    );
+  } catch (_) {}
+};
+
 /**
  * POST /api/leads/:id/mark-paid  (admin)
- * Sends payout to agent and records a snapshot in payoutHistory.
+ * Sends payout to agent and records a snapshot in payoutHistory. The payout
+ * first repays the agent's clawback debt (clawbackDeducted on the entry).
  */
 exports.markCommissionPaid = async (req, res) => {
   try {
     const lead = await Lead.findById(req.params.id);
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     if (lead.commissionStatus !== 'payable') {
       return res.status(400).json({ message: 'Commission is not payable' });
     }
@@ -1737,20 +1776,22 @@ exports.markCommissionPaid = async (req, res) => {
       lead.holdAmount = holdAmount;
     }
 
-    lead.payoutHistory.push({
-      amount: lead.commission - holdAmount,
-      sentAt: now,
-      sentBy: req.user._id,
-      month,
+    const paid = await payOnLead(lead, {
+      to: lead.agent,
+      net: (lead.commission || 0) - holdAmount,
+      expect: { commissionStatus: 'payable' },
+      write: ({ deducted, sent }) => {
+        lead.payoutHistory.push({ amount: sent, clawbackDeducted: deducted, sentAt: now, sentBy: req.user._id, month });
+        lead.commissionStatus = 'paid';
+        lead.commissionPaidAt = now;
+      },
     });
-    lead.commissionStatus = 'paid';
-    lead.commissionPaidAt = now;
-    await lead.save();
+    if (!paid) return res.status(400).json({ message: await payoutMissMessage(lead._id, 'Commission is not payable') });
     const populated = await lead.populate(POPULATE_FIELDS);
     try {
-      const body = holdAmount > 0
-        ? `${lead.customerName} — AED ${Number(lead.commission - holdAmount).toLocaleString()} paid · AED ${Number(holdAmount).toLocaleString()} on hold`
-        : `${lead.customerName} — AED ${Number(lead.commission || 0).toLocaleString()} commission paid`;
+      const body = (holdAmount > 0
+        ? `${lead.customerName} — AED ${Number(paid.sent).toLocaleString()} paid · AED ${Number(holdAmount).toLocaleString()} on hold`
+        : `${lead.customerName} — AED ${Number(paid.sent).toLocaleString()} commission paid`) + recoveredNote(paid.deducted);
       await createAndEmit(
         [String(populated.agent?._id || populated.agent)],
         { type: 'commission_paid', title: 'Commission Paid', body, lead: lead._id },
@@ -1773,13 +1814,23 @@ exports.markAgencyOverridePaid = async (req, res) => {
   try {
     const lead = await Lead.findById(req.params.id);
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     if (lead.agencyOverrideStatus !== 'pending') {
       return res.status(400).json({ message: 'Agency override is not pending payment' });
     }
 
-    lead.agencyOverrideStatus = 'paid';
-    lead.agencyOverridePaidAt = new Date();
-    await lead.save();
+    // The override first repays the recipient's clawback debt.
+    const paid = await payOnLead(lead, {
+      to: lead.agencyOverrideAgency,
+      net: lead.agencyOverrideAmount || 0,
+      expect: { agencyOverrideStatus: 'pending' },
+      write: ({ deducted }) => {
+        lead.agencyOverrideStatus = 'paid';
+        lead.agencyOverridePaidAt = new Date();
+        lead.agencyOverrideClawbackDeducted = deducted;
+      },
+    });
+    if (!paid) return res.status(400).json({ message: await payoutMissMessage(lead._id, 'Agency override is not pending payment') });
     const populated = await lead.populate(POPULATE_FIELDS);
     try {
       await createAndEmit(
@@ -1787,7 +1838,7 @@ exports.markAgencyOverridePaid = async (req, res) => {
         {
           type: 'commission_paid',
           title: 'Referral Bonus Paid',
-          body: `${lead.customerName} — AED ${Number(lead.agencyOverrideAmount || 0).toLocaleString()} referral bonus paid`,
+          body: `${lead.customerName} — AED ${Number(paid.sent).toLocaleString()} referral bonus paid${recoveredNote(paid.deducted)}`,
           lead: lead._id,
         },
         req.user._id,
@@ -1821,27 +1872,40 @@ exports.listHolds = async (req, res) => {
 exports.bulkReleaseHolds = async (req, res) => {
   try {
     const { leadIds } = req.body;
-    const query = { holdAmount: { $gt: 0 }, holdReleased: { $ne: true } };
+    const query = { holdAmount: { $gt: 0 }, holdReleased: { $ne: true }, clawedBackAt: null };
     if (leadIds && leadIds.length) query._id = { $in: leadIds };
 
     const leads = await Lead.find(query);
     if (!leads.length) return res.json({ count: 0, message: 'No active holds found' });
 
     const now = new Date();
-    await Lead.updateMany(
-      { _id: { $in: leads.map((l) => l._id) } },
-      { holdReleased: true, holdReleasedAt: now },
-    );
+    // One lead at a time: each release first repays the agent's clawback debt,
+    // re-read per lead so a debt is never taken twice. A lead clawed back (or
+    // released) meanwhile is skipped.
+    const released = [];
+    for (const lead of leads) {
+      const split = await payOnLead(lead, {
+        to: lead.agent,
+        net: lead.holdAmount,
+        expect: { holdReleased: { $ne: true } },
+        write: ({ deducted }) => {
+          lead.holdReleased = true;
+          lead.holdReleasedAt = now;
+          lead.holdClawbackDeducted = deducted;
+        },
+      });
+      if (split) released.push({ lead, ...split });
+    }
 
     // Notify each affected agent
     await Promise.allSettled(
-      leads.map((lead) =>
+      released.map(({ lead, deducted, sent }) =>
         createAndEmit(
           [String(lead.agent)],
           {
             type: 'hold_released',
             title: 'Hold Released',
-            body: `${lead.customerName} — AED ${Number(lead.holdAmount || 0).toLocaleString()} hold released`,
+            body: `${lead.customerName} — AED ${Number(sent).toLocaleString()} hold released${recoveredNote(deducted)}`,
             lead: lead._id,
           },
           req.user._id,
@@ -1849,7 +1913,7 @@ exports.bulkReleaseHolds = async (req, res) => {
       )
     );
 
-    res.json({ count: leads.length });
+    res.json({ count: released.length });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -1863,11 +1927,21 @@ exports.releaseHold = async (req, res) => {
   try {
     const lead = await Lead.findById(req.params.id);
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     if (!lead.holdAmount || lead.holdReleased) return res.status(400).json({ message: 'No active hold on this lead' });
 
-    lead.holdReleased = true;
-    lead.holdReleasedAt = new Date();
-    await lead.save();
+    // The released hold first repays the agent's clawback debt.
+    const paid = await payOnLead(lead, {
+      to: lead.agent,
+      net: lead.holdAmount,
+      expect: { holdReleased: { $ne: true } },
+      write: ({ deducted }) => {
+        lead.holdReleased = true;
+        lead.holdReleasedAt = new Date();
+        lead.holdClawbackDeducted = deducted;
+      },
+    });
+    if (!paid) return res.status(400).json({ message: await payoutMissMessage(lead._id, 'No active hold on this lead') });
 
     try {
       await createAndEmit(
@@ -1875,7 +1949,7 @@ exports.releaseHold = async (req, res) => {
         {
           type: 'hold_released',
           title: 'Hold Released',
-          body: `${lead.customerName} — AED ${Number(lead.holdAmount || 0).toLocaleString()} hold released`,
+          body: `${lead.customerName} — AED ${Number(paid.sent).toLocaleString()} hold released${recoveredNote(paid.deducted)}`,
           lead: lead._id,
         },
         req.user._id,
@@ -1928,8 +2002,8 @@ exports.bulkMarkPaid = async (req, res) => {
     const holdPct = Math.min(100, Math.max(0, Number(rawHoldPct) || 0));
 
     const filter = leadIds?.length
-      ? { _id: { $in: leadIds }, commissionStatus: 'payable' }
-      : { commissionStatus: 'payable' };
+      ? { _id: { $in: leadIds }, commissionStatus: 'payable', clawedBackAt: null }
+      : { commissionStatus: 'payable', clawedBackAt: null };
     const leads = await Lead.find(filter);
     if (!leads.length) return res.status(400).json({ message: 'No payable leads found' });
     const now = new Date();
@@ -1943,7 +2017,11 @@ exports.bulkMarkPaid = async (req, res) => {
       cardClawbackMap = Object.fromEntries(cards.map((c) => [String(c._id), c.clawbackDays || (c.clawbackMonths ? c.clawbackMonths * 30 : 90)]));
     }
 
-    await Promise.all(leads.map((lead) => {
+    // One lead at a time (not Promise.all): each payout first repays the agent's
+    // clawback debt, re-read per lead so a debt is never taken twice. A lead
+    // clawed back (or paid) meanwhile is skipped.
+    const paid = [];
+    for (const lead of leads) {
       let holdAmount = 0;
       if (lead.productType === 'credit_card' && holdPct > 0) {
         holdAmount = Math.round(lead.commission * holdPct / 100);
@@ -1955,34 +2033,20 @@ exports.bulkMarkPaid = async (req, res) => {
         }
         lead.holdAmount = holdAmount;
       }
-      lead.payoutHistory.push({ amount: lead.commission - holdAmount, sentAt: now, sentBy: req.user._id, month });
-      lead.commissionStatus = 'paid';
-      lead.commissionPaidAt = now;
-      return lead.save();
-    }));
-    try {
-      const agentMap = {};
-      for (const l of leads) {
-        const id = String(l.agent);
-        if (!agentMap[id]) agentMap[id] = { count: 0, total: 0 };
-        agentMap[id].count += 1;
-        agentMap[id].total += l.commission || 0;
-      }
-      await Promise.all(
-        Object.entries(agentMap).map(([agentId, { count, total }]) =>
-          createAndEmit(
-            [agentId],
-            {
-              type: 'commission_paid',
-              title: 'Commission Paid',
-              body: `${count} commission(s) paid — AED ${Number(total).toLocaleString()} total`,
-            },
-            req.user._id,
-          )
-        )
-      );
-    } catch (_) {}
-    res.json({ count: leads.length });
+      const split = await payOnLead(lead, {
+        to: lead.agent,
+        net: (lead.commission || 0) - holdAmount,
+        expect: { commissionStatus: 'payable' },
+        write: ({ deducted, sent }) => {
+          lead.payoutHistory.push({ amount: sent, clawbackDeducted: deducted, sentAt: now, sentBy: req.user._id, month });
+          lead.commissionStatus = 'paid';
+          lead.commissionPaidAt = now;
+        },
+      });
+      if (split) paid.push({ lead, deducted: split.deducted });
+    }
+    await notifyAgentsPaid(paid, req.user._id);
+    res.json({ count: paid.length });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -2002,7 +2066,7 @@ exports.payFromBucketAgent = async (req, res) => {
       return res.status(400).json({ message: 'Select at least one lead' });
     const holdPct = Math.min(100, Math.max(0, Number(rawHoldPct) || 0));
 
-    const leads = await Lead.find({ _id: { $in: leadIds }, commissionStatus: 'payable' });
+    const leads = await Lead.find({ _id: { $in: leadIds }, commissionStatus: 'payable', clawedBackAt: null });
     if (leads.length !== leadIds.length)
       return res.status(400).json({ message: 'Some leads not found or already paid' });
 
@@ -2021,14 +2085,12 @@ exports.payFromBucketAgent = async (req, res) => {
     }
 
     const holdAmounts = {};
-    let netTotal = 0;
     leads.forEach((lead) => {
       let holdAmount = 0;
       if (lead.productType === 'credit_card' && holdPct > 0) {
         holdAmount = Math.round(lead.commission * holdPct / 100);
       }
       holdAmounts[String(lead._id)] = holdAmount;
-      netTotal += (lead.commission || 0) - holdAmount;
     });
 
     const agency = await User.findById(agencyIds[0]);
@@ -2036,7 +2098,13 @@ exports.payFromBucketAgent = async (req, res) => {
 
     const bucketAvailable = agency.bucketBalance || 0;
 
-    await Promise.all(leads.map((lead) => {
+    // One lead at a time: the agent's payout first repays their clawback debt
+    // (re-read per lead). The bucket still pays the full net, as before; the
+    // deducted part is MySilah's. A lead clawed back meanwhile is skipped and
+    // not charged.
+    const paid = [];
+    let netTotal = 0;
+    for (const lead of leads) {
       const holdAmount = holdAmounts[String(lead._id)];
       if (lead.productType === 'credit_card' && holdAmount > 0) {
         const clawbackDays = cardClawbackMap[String(lead.cardProduct)] || 90;
@@ -2047,18 +2115,29 @@ exports.payFromBucketAgent = async (req, res) => {
         }
         lead.holdAmount = holdAmount;
       }
-      lead.payoutHistory.push({ amount: lead.commission - holdAmount, sentAt: now, sentBy: req.user._id, month, note: 'Funded from agency bucket' });
-      lead.commissionStatus = 'paid';
-      lead.commissionPaidAt = now;
-      return lead.save();
-    }));
+      const net = (lead.commission || 0) - holdAmount;
+      const split = await payOnLead(lead, {
+        to: lead.agent,
+        net,
+        expect: { commissionStatus: 'payable' },
+        write: ({ deducted, sent }) => {
+          lead.payoutHistory.push({ amount: sent, clawbackDeducted: deducted, sentAt: now, sentBy: req.user._id, month, note: 'Funded from agency bucket' });
+          lead.commissionStatus = 'paid';
+          lead.commissionPaidAt = now;
+        },
+      });
+      if (!split) continue;
+      paid.push({ lead, deducted: split.deducted });
+      netTotal += net;
+    }
+    if (!paid.length) return res.status(400).json({ message: 'Some leads not found or already paid' });
 
     agency.bucketBalance = bucketAvailable - netTotal;
     await agency.save();
 
     await AgencyPayout.create({
       agency: agencyIds[0],
-      leads: leadIds,
+      leads: paid.map(({ lead }) => lead._id),
       totalSelected: netTotal,
       amountPaid: 0,
       bucketUsed: netTotal,
@@ -2066,30 +2145,9 @@ exports.payFromBucketAgent = async (req, res) => {
       receiptNote: 'Agent payout funded from bucket (admin)',
     });
 
-    try {
-      const agentMap = {};
-      for (const l of leads) {
-        const id = String(l.agent);
-        if (!agentMap[id]) agentMap[id] = { count: 0, total: 0 };
-        agentMap[id].count += 1;
-        agentMap[id].total += l.commission || 0;
-      }
-      await Promise.all(
-        Object.entries(agentMap).map(([agentId, { count, total }]) =>
-          createAndEmit(
-            [agentId],
-            {
-              type: 'commission_paid',
-              title: 'Commission Paid',
-              body: `${count} commission(s) paid — AED ${Number(total).toLocaleString()} total`,
-            },
-            req.user._id,
-          )
-        )
-      );
-    } catch (_) {}
+    await notifyAgentsPaid(paid, req.user._id);
 
-    res.json({ count: leads.length, bucketBalance: agency.bucketBalance });
+    res.json({ count: paid.length, bucketBalance: agency.bucketBalance });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -2117,6 +2175,7 @@ exports.payFromBucketFull = async (req, res) => {
       agencyPaymentStatus: 'pending',
       commissionStatus: { $in: ['pending', 'none'] },
       commission: { $gt: 0 },
+      clawedBackAt: null,
     });
     if (leads.length !== leadIds.length)
       return res.status(400).json({ message: 'Some leads not found or already received/paid' });
@@ -2136,14 +2195,12 @@ exports.payFromBucketFull = async (req, res) => {
     }
 
     const holdAmounts = {};
-    let grossTotal = 0;
     leads.forEach((lead) => {
       let holdAmount = 0;
       if (lead.productType === 'credit_card' && holdPct > 0) {
         holdAmount = Math.round(lead.commission * holdPct / 100);
       }
       holdAmounts[String(lead._id)] = holdAmount;
-      grossTotal += lead.grossCommission || 0;
     });
 
     const agency = await User.findById(agencyIds[0]);
@@ -2151,7 +2208,13 @@ exports.payFromBucketFull = async (req, res) => {
 
     const bucketAvailable = agency.bucketBalance || 0;
 
-    await Promise.all(leads.map((lead) => {
+    // One lead at a time: the agent's payout first repays their clawback debt
+    // (re-read per lead). The bucket still pays the full gross, as before; the
+    // deducted part is MySilah's. A lead clawed back meanwhile is skipped and
+    // not charged.
+    const paid = [];
+    let grossTotal = 0;
+    for (const lead of leads) {
       const holdAmount = holdAmounts[String(lead._id)];
       if (lead.productType === 'credit_card' && holdAmount > 0) {
         const clawbackDays = cardClawbackMap[String(lead.cardProduct)] || 90;
@@ -2162,21 +2225,31 @@ exports.payFromBucketFull = async (req, res) => {
         }
         lead.holdAmount = holdAmount;
       }
-      lead.agencyPaymentStatus = 'received';
-      lead.agencyPaymentReceivedAt = now;
-      lead.agencyPaymentNote = 'Paid via bucket (admin) — full settlement';
-      lead.payoutHistory.push({ amount: lead.commission - holdAmount, sentAt: now, sentBy: req.user._id, month, note: 'Funded from agency bucket — full settlement' });
-      lead.commissionStatus = 'paid';
-      lead.commissionPaidAt = now;
-      return lead.save();
-    }));
+      const split = await payOnLead(lead, {
+        to: lead.agent,
+        net: (lead.commission || 0) - holdAmount,
+        expect: { commissionStatus: { $in: ['pending', 'none'] }, agencyPaymentStatus: 'pending' },
+        write: ({ deducted, sent }) => {
+          lead.agencyPaymentStatus = 'received';
+          lead.agencyPaymentReceivedAt = now;
+          lead.agencyPaymentNote = 'Paid via bucket (admin) — full settlement';
+          lead.payoutHistory.push({ amount: sent, clawbackDeducted: deducted, sentAt: now, sentBy: req.user._id, month, note: 'Funded from agency bucket — full settlement' });
+          lead.commissionStatus = 'paid';
+          lead.commissionPaidAt = now;
+        },
+      });
+      if (!split) continue;
+      paid.push({ lead, deducted: split.deducted });
+      grossTotal += lead.grossCommission || 0;
+    }
+    if (!paid.length) return res.status(400).json({ message: 'Some leads not found or already received/paid' });
 
     agency.bucketBalance = bucketAvailable - grossTotal;
     await agency.save();
 
     await AgencyPayout.create({
       agency: agencyIds[0],
-      leads: leadIds,
+      leads: paid.map(({ lead }) => lead._id),
       totalSelected: grossTotal,
       amountPaid: 0,
       bucketUsed: grossTotal,
@@ -2184,30 +2257,9 @@ exports.payFromBucketFull = async (req, res) => {
       receiptNote: 'Full settlement (agency debt + agent payout) funded from bucket (admin)',
     });
 
-    try {
-      const agentMap = {};
-      for (const l of leads) {
-        const id = String(l.agent);
-        if (!agentMap[id]) agentMap[id] = { count: 0, total: 0 };
-        agentMap[id].count += 1;
-        agentMap[id].total += l.commission || 0;
-      }
-      await Promise.all(
-        Object.entries(agentMap).map(([agentId, { count, total }]) =>
-          createAndEmit(
-            [agentId],
-            {
-              type: 'commission_paid',
-              title: 'Commission Paid',
-              body: `${count} commission(s) paid — AED ${Number(total).toLocaleString()} total`,
-            },
-            req.user._id,
-          )
-        )
-      );
-    } catch (_) {}
+    await notifyAgentsPaid(paid, req.user._id);
 
-    res.json({ count: leads.length, bucketBalance: agency.bucketBalance });
+    res.json({ count: paid.length, bucketBalance: agency.bucketBalance });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

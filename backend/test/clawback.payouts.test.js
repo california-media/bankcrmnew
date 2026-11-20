@@ -1,0 +1,401 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const mongoose = require('mongoose');
+const Lead = require('../models/Lead');
+const User = require('../models/User');
+const AgencyPayout = require('../models/AgencyPayout');
+const CardProduct = require('../models/CardProduct');
+const Notification = require('../models/Notification');
+const ctrl = require('../controllers/lead.controller');
+const { takeFromDue, payOnLead, CLAWED_BACK_MESSAGE } = require('../services/clawback.service');
+
+// Every payout repays the person's clawback debt (User.clawbackDue) first, and
+// no payout lands on a clawed-back lead. No DB is touched: model statics are
+// stubbed per test (t.mock.method restores them).
+
+const AGENT = 'dddddddddddddddddddddddd';
+const AGENCY = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+const ADMIN = 'eeeeeeeeeeeeeeeeeeeeeeee';
+const CARD = 'cccccccccccccccccccccccc';
+const LEAD_1 = '5aaaaaaaaaaaaaaaaaaaaaa1';
+const LEAD_2 = '5aaaaaaaaaaaaaaaaaaaaaa2';
+const ADMIN_USER = { _id: ADMIN, role: 'admin', adminScope: null, name: 'Admin' };
+
+const fakeRes = () => {
+  const r = { statusCode: 200, body: undefined };
+  r.status = (c) => { r.statusCode = c; return r; };
+  r.json = (b) => { r.body = b; return r; };
+  return r;
+};
+
+const leadDoc = (extra = {}) => Lead.hydrate({
+  _id: LEAD_1,
+  leadNumber: 'LD-1',
+  customerName: 'Claire',
+  phone: '971500000000',
+  productType: 'credit_card',
+  status: 'approved',
+  agency: AGENCY,
+  agent: AGENT,
+  cardProduct: CARD,
+  commission: 500,
+  grossCommission: 800,
+  commissionStatus: 'payable',
+  holdAmount: 0,
+  agencyOverrideStatus: 'none',
+  agencyOverrideAmount: 0,
+  agencyPaymentStatus: 'received',
+  payoutHistory: [],
+  ...extra,
+});
+
+const query = (value) => {
+  const q = { select: () => q, lean: () => q, then: (ok, ko) => Promise.resolve(value).then(ok, ko) };
+  return q;
+};
+
+// People's clawbackDue live in `dues`; User.updateOne applies the conditional
+// $inc the way MongoDB would. `log` keeps the order of reads, debt changes and saves.
+function stubWorld(t, dues, { agency = null } = {}) {
+  const seen = { log: [], reads: [], dueUpdates: [], saves: [], notifications: [], agencyPayouts: [] };
+  t.mock.method(User, 'findById', (id) => {
+    const key = String(id);
+    if (agency && key === String(agency._id)) return query(agency);
+    seen.reads.push(dues[key]);
+    seen.log.push(`read ${key} ${dues[key]}`);
+    return query(key in dues ? { _id: key, clawbackDue: dues[key] } : null);
+  });
+  t.mock.method(User, 'updateOne', async (filter, update) => {
+    const key = String(filter._id);
+    seen.dueUpdates.push([filter, update]);
+    const min = filter.clawbackDue?.$gte;
+    if (!(key in dues) || (min !== undefined && dues[key] < min)) return { acknowledged: true, matchedCount: 0, modifiedCount: 0 };
+    dues[key] += update.$inc.clawbackDue;
+    seen.log.push(`inc ${key} ${update.$inc.clawbackDue}`);
+    return { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
+  });
+  t.mock.method(User.prototype, 'save', async function save() { seen.log.push('save agency'); return this; });
+  t.mock.method(User, 'find', () => query([]));
+  t.mock.method(Lead.prototype, 'save', async function save() {
+    seen.saves.push({ id: String(this._id), where: this.$where, payout: this.payoutHistory.map((p) => ({ amount: p.amount, clawbackDeducted: p.clawbackDeducted })) });
+    seen.log.push(`save ${this._id}`);
+    return this;
+  });
+  t.mock.method(Lead.prototype, 'populate', async function populate() { return this; });
+  t.mock.method(Notification, 'insertMany', async (docs) => { seen.notifications.push(...docs); return docs; });
+  t.mock.method(AgencyPayout, 'create', async (doc) => { seen.agencyPayouts.push(doc); return doc; });
+  t.mock.method(CardProduct, 'findById', () => query({ clawbackDays: 30 }));
+  t.mock.method(CardProduct, 'find', () => query([{ _id: CARD, clawbackDays: 30 }]));
+  return seen;
+}
+
+const run = async (handler, req) => {
+  const res = fakeRes();
+  await handler({ user: ADMIN_USER, params: {}, body: {}, ...req }, res);
+  return res;
+};
+
+const entries = (lead) => lead.payoutHistory.map((p) => ({ amount: p.amount, clawbackDeducted: p.clawbackDeducted }));
+
+// ── takeFromDue ──────────────────────────────────────────────────────
+
+test('takeFromDue: the payout first covers the debt; $inc only what was taken', async (t) => {
+  const dues = { [AGENT]: 400 };
+  const seen = stubWorld(t, dues);
+  assert.deepEqual(await takeFromDue(AGENT, 500), { deducted: 400, sent: 100 });
+  assert.deepEqual(seen.dueUpdates, [[{ _id: AGENT, clawbackDue: { $gte: 400 } }, { $inc: { clawbackDue: -400 } }]]);
+  assert.equal(dues[AGENT], 0);
+});
+
+test('takeFromDue: no debt → no write; no person → nothing read', async (t) => {
+  const seen = stubWorld(t, { [AGENT]: 0 });
+  assert.deepEqual(await takeFromDue(AGENT, 500), { deducted: 0, sent: 500 });
+  assert.equal(seen.dueUpdates.length, 0);
+  assert.deepEqual(await takeFromDue(null, 500), { deducted: 0, sent: 500 });
+  assert.equal(seen.reads.length, 1);
+});
+
+test('takeFromDue: another payout took part of the debt first → re-reads once and takes what is left', async (t) => {
+  const dues = { [AGENT]: 400 };
+  const seen = stubWorld(t, dues);
+  const real = User.updateOne;
+  let first = true;
+  t.mock.method(User, 'updateOne', async (...args) => {
+    if (first) { first = false; dues[AGENT] = 100; } // the other payout lands between our read and write
+    return real(...args);
+  });
+  assert.deepEqual(await takeFromDue(AGENT, 500), { deducted: 100, sent: 400 });
+  assert.deepEqual(seen.reads, [400, 100]);
+  assert.equal(dues[AGENT], 0);
+});
+
+test('takeFromDue: still racing after the retry → takes nothing (the debt waits for the next payout)', async (t) => {
+  const dues = { [AGENT]: 400 };
+  stubWorld(t, dues);
+  t.mock.method(User, 'updateOne', async () => ({ acknowledged: true, matchedCount: 0, modifiedCount: 0 }));
+  assert.deepEqual(await takeFromDue(AGENT, 500), { deducted: 0, sent: 500 });
+  assert.equal(dues[AGENT], 400);
+});
+
+// ── payOnLead: the guarded write, through real Mongoose save() ──────
+
+test('payOnLead: the save is filtered on not clawed back + expected state; a miss puts the debt back', async (t) => {
+  const dues = { [AGENT]: 400 };
+  stubWorld(t, dues);
+  t.mock.method(Lead.prototype, 'save', Object.getPrototypeOf(Lead.prototype).save); // the real save
+  const wheres = [];
+  let matched = 1;
+  t.mock.method(Lead.collection, 'updateOne', async (where) => {
+    wheres.push(where);
+    return { acknowledged: true, matchedCount: matched, modifiedCount: matched };
+  });
+  const write = (lead) => ({ deducted, sent }) => {
+    lead.payoutHistory.push({ amount: sent, clawbackDeducted: deducted });
+    lead.commissionStatus = 'paid';
+  };
+
+  const ok = leadDoc();
+  assert.deepEqual(await payOnLead(ok, { to: AGENT, net: 500, expect: { commissionStatus: 'payable' }, write: write(ok) }), { deducted: 400, sent: 100 });
+  assert.equal(wheres[0].clawedBackAt, null);
+  assert.equal(wheres[0].commissionStatus, 'payable');
+  assert.equal(dues[AGENT], 0);
+
+  dues[AGENT] = 300;
+  matched = 0; // a clawback claimed the lead between our read and this write
+  const raced = leadDoc({ _id: LEAD_2 });
+  assert.equal(await payOnLead(raced, { to: AGENT, net: 500, expect: { commissionStatus: 'payable' }, write: write(raced) }), null);
+  assert.equal(dues[AGENT], 300, 'debt taken for the failed payout is put back');
+});
+
+// ── markCommissionPaid ───────────────────────────────────────────────
+
+test('markCommissionPaid: commission 500, due 400 → agent gets 100, 400 repays the debt', async (t) => {
+  const dues = { [AGENT]: 400 };
+  const seen = stubWorld(t, dues);
+  const lead = leadDoc();
+  t.mock.method(Lead, 'findById', async () => lead);
+  const res = await run(ctrl.markCommissionPaid, { params: { id: LEAD_1 } });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(entries(lead), [{ amount: 100, clawbackDeducted: 400 }]);
+  assert.equal(lead.commissionStatus, 'paid');
+  assert.equal(dues[AGENT], 0);
+  assert.deepEqual(seen.saves[0].where, { clawedBackAt: null, commissionStatus: 'payable' });
+  assert.equal(seen.notifications.length, 1);
+  assert.equal(seen.notifications[0].body, 'Claire — AED 100 commission paid · AED 400 clawback recovered');
+  assert.ok(seen.notifications[0].body.endsWith(' · AED 400 clawback recovered'));
+});
+
+test('markCommissionPaid: no debt → payout and notification exactly as before', async (t) => {
+  const seen = stubWorld(t, { [AGENT]: 0 });
+  const lead = leadDoc();
+  t.mock.method(Lead, 'findById', async () => lead);
+  await run(ctrl.markCommissionPaid, { params: { id: LEAD_1 } });
+  assert.deepEqual(entries(lead), [{ amount: 500, clawbackDeducted: 0 }]);
+  assert.equal(seen.dueUpdates.length, 0);
+  assert.equal(seen.notifications[0].body, 'Claire — AED 500 commission paid');
+});
+
+test('markCommissionPaid with a hold: the debt comes out of the part sent now', async (t) => {
+  const dues = { [AGENT]: 150 };
+  const seen = stubWorld(t, dues);
+  const lead = leadDoc();
+  t.mock.method(Lead, 'findById', async () => lead);
+  await run(ctrl.markCommissionPaid, { params: { id: LEAD_1 }, body: { holdPct: 20 } });
+  assert.equal(lead.holdAmount, 100);
+  assert.deepEqual(entries(lead), [{ amount: 250, clawbackDeducted: 150 }]);
+  assert.equal(seen.notifications[0].body, 'Claire — AED 250 paid · AED 100 on hold · AED 150 clawback recovered');
+});
+
+test('markCommissionPaid: a clawed-back lead is refused (nothing paid, debt untouched)', async (t) => {
+  const dues = { [AGENT]: 400 };
+  const seen = stubWorld(t, dues);
+  t.mock.method(Lead, 'findById', async () => leadDoc({ clawedBackAt: new Date('2026-11-01T00:00:00Z') }));
+  const res = await run(ctrl.markCommissionPaid, { params: { id: LEAD_1 } });
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.body, { message: CLAWED_BACK_MESSAGE });
+  assert.equal(seen.saves.length, 0);
+  assert.equal(seen.reads.length, 0);
+  assert.equal(dues[AGENT], 400);
+});
+
+test('markCommissionPaid: clawed back between the read and the write → 400, debt put back', async (t) => {
+  const dues = { [AGENT]: 400 };
+  stubWorld(t, dues);
+  const lead = leadDoc();
+  t.mock.method(Lead, 'findById', async () => lead);
+  t.mock.method(Lead.prototype, 'save', async function save() { throw new mongoose.Error.VersionError(this, 0, ['payoutHistory']); });
+  t.mock.method(Lead, 'exists', async () => ({ _id: LEAD_1 }));
+  const res = await run(ctrl.markCommissionPaid, { params: { id: LEAD_1 } });
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.body, { message: CLAWED_BACK_MESSAGE });
+  assert.equal(dues[AGENT], 400);
+});
+
+test('markCommissionPaid: paid by someone else between the read and the write → not payable, debt put back', async (t) => {
+  const dues = { [AGENT]: 400 };
+  stubWorld(t, dues);
+  t.mock.method(Lead, 'findById', async () => leadDoc());
+  t.mock.method(Lead.prototype, 'save', async function save() { throw new mongoose.Error.VersionError(this, 0, ['payoutHistory']); });
+  t.mock.method(Lead, 'exists', async () => null);
+  const res = await run(ctrl.markCommissionPaid, { params: { id: LEAD_1 } });
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.body, { message: 'Commission is not payable' });
+  assert.equal(dues[AGENT], 400);
+});
+
+// ── bulkMarkPaid ─────────────────────────────────────────────────────
+
+test('bulkMarkPaid: one agent, 500 + 500, due 600 → lead by lead, the debt is taken once', async (t) => {
+  const dues = { [AGENT]: 600 };
+  const seen = stubWorld(t, dues);
+  const leads = [leadDoc(), leadDoc({ _id: LEAD_2 })];
+  let filter;
+  t.mock.method(Lead, 'find', async (f) => { filter = f; return leads; });
+  const res = await run(ctrl.bulkMarkPaid, { body: { leadIds: [LEAD_1, LEAD_2] } });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, { count: 2 });
+  assert.equal(filter.clawedBackAt, null);
+  assert.deepEqual(entries(leads[0]), [{ amount: 0, clawbackDeducted: 500 }]);
+  assert.deepEqual(entries(leads[1]), [{ amount: 400, clawbackDeducted: 100 }]);
+  const total = seen.dueUpdates.reduce((s, [, u]) => s + u.$inc.clawbackDue, 0);
+  assert.equal(total, -600);
+  assert.ok(seen.reads.every((d) => d >= 0), `due read as ${seen.reads}`);
+  assert.deepEqual(seen.reads, [600, 100]);
+  // Lead 2's debt is read only after lead 1 is paid
+  assert.deepEqual(seen.log, [`read ${AGENT} 600`, `inc ${AGENT} -500`, `save ${LEAD_1}`, `read ${AGENT} 100`, `inc ${AGENT} -100`, `save ${LEAD_2}`]);
+  assert.equal(dues[AGENT], 0);
+  assert.equal(seen.notifications[0].body, '2 commission(s) paid — AED 400 total · AED 600 clawback recovered');
+});
+
+test('bulkMarkPaid: a lead clawed back mid-run is skipped and its debt put back', async (t) => {
+  const dues = { [AGENT]: 100 };
+  const seen = stubWorld(t, dues);
+  const leads = [leadDoc(), leadDoc({ _id: LEAD_2 })];
+  t.mock.method(Lead, 'find', async () => leads);
+  t.mock.method(Lead.prototype, 'save', async function save() {
+    if (String(this._id) === LEAD_1) throw new mongoose.Error.VersionError(this, 0, ['payoutHistory']);
+    return this;
+  });
+  const res = await run(ctrl.bulkMarkPaid, { body: {} });
+  assert.deepEqual(res.body, { count: 1 });
+  assert.deepEqual(entries(leads[1]), [{ amount: 400, clawbackDeducted: 100 }]);
+  assert.equal(dues[AGENT], 0);
+  assert.equal(seen.notifications[0].body, '1 commission(s) paid — AED 400 total · AED 100 clawback recovered');
+});
+
+// ── holds ────────────────────────────────────────────────────────────
+
+test('releaseHold: hold 200, due 150 → 150 recorded as holdClawbackDeducted', async (t) => {
+  const dues = { [AGENT]: 150 };
+  const seen = stubWorld(t, dues);
+  const lead = leadDoc({ commissionStatus: 'paid', holdAmount: 200, holdReleased: false });
+  t.mock.method(Lead, 'findById', async () => lead);
+  const res = await run(ctrl.releaseHold, { params: { id: LEAD_1 } });
+  assert.equal(res.statusCode, 200);
+  assert.equal(lead.holdReleased, true);
+  assert.equal(lead.holdClawbackDeducted, 150);
+  assert.equal(dues[AGENT], 0);
+  assert.deepEqual(seen.saves[0].where, { clawedBackAt: null, holdReleased: { $ne: true } });
+  assert.equal(seen.notifications[0].body, 'Claire — AED 50 hold released · AED 150 clawback recovered');
+});
+
+test('releaseHold: a clawed-back lead is refused', async (t) => {
+  const seen = stubWorld(t, { [AGENT]: 150 });
+  t.mock.method(Lead, 'findById', async () => leadDoc({ holdAmount: 200, clawedBackAt: new Date() }));
+  const res = await run(ctrl.releaseHold, { params: { id: LEAD_1 } });
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.body, { message: CLAWED_BACK_MESSAGE });
+  assert.equal(seen.saves.length, 0);
+});
+
+test('bulkReleaseHolds: lead by lead, unclawed and unreleased only, records holdClawbackDeducted', async (t) => {
+  const dues = { [AGENT]: 250 };
+  const seen = stubWorld(t, dues);
+  const leads = [leadDoc({ holdAmount: 200 }), leadDoc({ _id: LEAD_2, holdAmount: 200 })];
+  let filter;
+  t.mock.method(Lead, 'find', async (f) => { filter = f; return leads; });
+  const res = await run(ctrl.bulkReleaseHolds, { body: { leadIds: [LEAD_1, LEAD_2] } });
+  assert.deepEqual(res.body, { count: 2 });
+  assert.equal(filter.clawedBackAt, null);
+  assert.deepEqual(seen.saves.map((s) => [s.id, s.where]), [
+    [LEAD_1, { clawedBackAt: null, holdReleased: { $ne: true } }],
+    [LEAD_2, { clawedBackAt: null, holdReleased: { $ne: true } }],
+  ]);
+  assert.deepEqual(leads.map((l) => [l.holdReleased, l.holdClawbackDeducted]), [[true, 200], [true, 50]]);
+  assert.deepEqual(seen.reads, [250, 50]);
+  assert.equal(dues[AGENT], 0);
+  assert.deepEqual(seen.notifications.map((n) => n.body), [
+    'Claire — AED 0 hold released · AED 200 clawback recovered',
+    'Claire — AED 150 hold released · AED 50 clawback recovered',
+  ]);
+});
+
+// ── agency override ─────────────────────────────────────────────────
+
+test('markAgencyOverridePaid: override 50, due 80 → all 50 repays the debt', async (t) => {
+  const SUPER = 'ffffffffffffffffffffffff';
+  const dues = { [SUPER]: 80 };
+  const seen = stubWorld(t, dues);
+  const lead = leadDoc({ agencyOverrideAgency: SUPER, agencyOverrideAmount: 50, agencyOverrideStatus: 'pending' });
+  t.mock.method(Lead, 'findById', async () => lead);
+  const res = await run(ctrl.markAgencyOverridePaid, { params: { id: LEAD_1 } });
+  assert.equal(res.statusCode, 200);
+  assert.equal(lead.agencyOverrideStatus, 'paid');
+  assert.equal(lead.agencyOverrideClawbackDeducted, 50);
+  assert.equal(dues[SUPER], 30);
+  assert.deepEqual(seen.saves[0].where, { clawedBackAt: null, agencyOverrideStatus: 'pending' });
+  assert.equal(seen.notifications[0].body, 'Claire — AED 0 referral bonus paid · AED 50 clawback recovered');
+});
+
+test('markAgencyOverridePaid: a clawed-back lead is refused', async (t) => {
+  const seen = stubWorld(t, {});
+  t.mock.method(Lead, 'findById', async () => leadDoc({ agencyOverrideStatus: 'pending', clawedBackAt: new Date() }));
+  const res = await run(ctrl.markAgencyOverridePaid, { params: { id: LEAD_1 } });
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.body, { message: CLAWED_BACK_MESSAGE });
+  assert.equal(seen.saves.length, 0);
+});
+
+// ── bucket-funded payouts ───────────────────────────────────────────
+
+test('payFromBucketAgent: the bucket pays the same net as today; the agent gets it minus the debt', async (t) => {
+  const dues = { [AGENT]: 200 };
+  const agency = User.hydrate({ _id: AGENCY, role: 'agency', email: 'a@example.com', name: 'A', bucketBalance: 5000 });
+  const seen = stubWorld(t, dues, { agency });
+  const leads = [leadDoc(), leadDoc({ _id: LEAD_2, commission: 300 })];
+  let filter;
+  t.mock.method(Lead, 'find', async (f) => { filter = f; return leads; });
+  const res = await run(ctrl.payFromBucketAgent, { body: { leadIds: [LEAD_1, LEAD_2] } });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, { count: 2, bucketBalance: 4200 });
+  assert.equal(filter.clawedBackAt, null);
+  assert.equal(agency.bucketBalance, 4200, 'charged 500 + 300 = 800, as today');
+  assert.equal(seen.agencyPayouts[0].bucketUsed, 800);
+  assert.equal(seen.agencyPayouts[0].totalSelected, 800);
+  assert.deepEqual(entries(leads[0]), [{ amount: 300, clawbackDeducted: 200 }]);
+  assert.deepEqual(entries(leads[1]), [{ amount: 300, clawbackDeducted: 0 }]);
+  assert.deepEqual(seen.saves.map((s) => s.where), [
+    { clawedBackAt: null, commissionStatus: 'payable' },
+    { clawedBackAt: null, commissionStatus: 'payable' },
+  ]);
+  assert.equal(dues[AGENT], 0);
+  assert.equal(seen.notifications[0].body, '2 commission(s) paid — AED 600 total · AED 200 clawback recovered');
+});
+
+test('payFromBucketFull: the bucket pays the gross as today; the agent gets the net minus the debt', async (t) => {
+  const dues = { [AGENT]: 200 };
+  const agency = User.hydrate({ _id: AGENCY, role: 'agency', email: 'a@example.com', name: 'A', bucketBalance: 5000 });
+  const seen = stubWorld(t, dues, { agency });
+  const leads = [leadDoc({ status: 'disbursed', commissionStatus: 'pending', agencyPaymentStatus: 'pending' })];
+  let filter;
+  t.mock.method(Lead, 'find', async (f) => { filter = f; return leads; });
+  const res = await run(ctrl.payFromBucketFull, { body: { leadIds: [LEAD_1] } });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, { count: 1, bucketBalance: 4200 });
+  assert.equal(filter.clawedBackAt, null);
+  assert.equal(seen.agencyPayouts[0].bucketUsed, 800);
+  assert.deepEqual(entries(leads[0]), [{ amount: 300, clawbackDeducted: 200 }]);
+  assert.equal(leads[0].agencyPaymentStatus, 'received');
+  assert.deepEqual(seen.saves[0].where, { clawedBackAt: null, commissionStatus: { $in: ['pending', 'none'] }, agencyPaymentStatus: 'pending' });
+  assert.equal(dues[AGENT], 0);
+});

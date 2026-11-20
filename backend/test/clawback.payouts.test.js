@@ -57,7 +57,7 @@ const query = (value) => {
 // People's clawbackDue live in `dues`; User.updateOne applies the conditional
 // $inc the way MongoDB would. `log` keeps the order of reads, debt changes and saves.
 function stubWorld(t, dues, { agency = null } = {}) {
-  const seen = { log: [], reads: [], dueUpdates: [], saves: [], notifications: [], agencyPayouts: [] };
+  const seen = { log: [], reads: [], dueUpdates: [], saves: [], notifications: [], agencyPayouts: [], bucketWrites: [] };
   t.mock.method(User, 'findById', (id) => {
     const key = String(id);
     if (agency && key === String(agency._id)) return query(agency);
@@ -74,7 +74,14 @@ function stubWorld(t, dues, { agency = null } = {}) {
     seen.log.push(`inc ${key} ${update.$inc.clawbackDue}`);
     return { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
   });
-  t.mock.method(User.prototype, 'save', async function save() { seen.log.push('save agency'); return this; });
+  seen.agencySave = t.mock.method(User.prototype, 'save', async function save() { seen.log.push('save agency'); return this; });
+  // The bucket in the DB: an $inc here lands on top of whatever else changed it.
+  seen.bucketInDb = agency ? agency.bucketBalance : 0;
+  t.mock.method(User, 'findByIdAndUpdate', async (id, update, opts) => {
+    seen.bucketWrites.push([String(id), update, opts]);
+    seen.bucketInDb += update.$inc.bucketBalance;
+    return { _id: id, bucketBalance: seen.bucketInDb };
+  });
   t.mock.method(User, 'find', () => query([]));
   t.mock.method(Lead.prototype, 'save', async function save() {
     seen.saves.push({ id: String(this._id), where: this.$where, payout: this.payoutHistory.map((p) => ({ amount: p.amount, clawbackDeducted: p.clawbackDeducted })) });
@@ -369,7 +376,8 @@ test('payFromBucketAgent: the bucket pays the same net as today; the agent gets 
   assert.equal(res.statusCode, 200);
   assert.deepEqual(res.body, { count: 2, bucketBalance: 4200 });
   assert.equal(filter.clawedBackAt, null);
-  assert.equal(agency.bucketBalance, 4200, 'charged 500 + 300 = 800, as today');
+  assert.deepEqual(seen.bucketWrites, [[AGENCY, { $inc: { bucketBalance: -800 } }, { returnDocument: 'after' }]], 'charged 500 + 300 = 800, as today, with $inc');
+  assert.equal(seen.agencySave.mock.callCount(), 0);
   assert.equal(seen.agencyPayouts[0].bucketUsed, 800);
   assert.equal(seen.agencyPayouts[0].totalSelected, 800);
   assert.deepEqual(entries(leads[0]), [{ amount: 300, clawbackDeducted: 200 }]);
@@ -382,6 +390,31 @@ test('payFromBucketAgent: the bucket pays the same net as today; the agent gets 
   assert.equal(seen.notifications[0].body, '2 commission(s) paid — AED 600 total · AED 200 clawback recovered');
 });
 
+// A clawback refund ($inc on the bucket) that lands while the payout runs must
+// survive: the bucket is charged with $inc, the agency doc is never saved.
+for (const [name, handler, lead] of [
+  ['payFromBucketAgent', 'payFromBucketAgent', {}],
+  ['payFromBucketFull', 'payFromBucketFull', { status: 'disbursed', commissionStatus: 'pending', agencyPaymentStatus: 'pending' }],
+]) {
+  test(`${name}: a clawback refund that lands mid-payout is kept (charged with $inc, agency never saved)`, async (t) => {
+    const agency = User.hydrate({ _id: AGENCY, role: 'agency', email: 'a@example.com', name: 'A', bucketBalance: 5000 });
+    const seen = stubWorld(t, { [AGENT]: 0 }, { agency });
+    t.mock.method(Lead, 'find', async () => [leadDoc(lead)]);
+    const realLeadSave = Lead.prototype.save;
+    t.mock.method(Lead.prototype, 'save', async function save() {
+      seen.bucketInDb += 600; // the agency claws back another lead: refund $inc
+      return realLeadSave.call(this);
+    });
+    const res = await run(ctrl[handler], { body: { leadIds: [LEAD_1] } });
+    assert.equal(res.statusCode, 200);
+    assert.equal(seen.agencySave.mock.callCount(), 0, 'agency document never saved');
+    assert.equal(seen.bucketWrites.length, 1);
+    assert.ok(seen.bucketWrites[0][1].$inc.bucketBalance < 0);
+    assert.equal(seen.bucketInDb, 5000 + 600 - (handler === 'payFromBucketAgent' ? 500 : 800), 'refund kept');
+    assert.equal(res.body.bucketBalance, seen.bucketInDb);
+  });
+}
+
 test('payFromBucketFull: the bucket pays the gross as today; the agent gets the net minus the debt', async (t) => {
   const dues = { [AGENT]: 200 };
   const agency = User.hydrate({ _id: AGENCY, role: 'agency', email: 'a@example.com', name: 'A', bucketBalance: 5000 });
@@ -393,6 +426,8 @@ test('payFromBucketFull: the bucket pays the gross as today; the agent gets the 
   assert.equal(res.statusCode, 200);
   assert.deepEqual(res.body, { count: 1, bucketBalance: 4200 });
   assert.equal(filter.clawedBackAt, null);
+  assert.deepEqual(seen.bucketWrites, [[AGENCY, { $inc: { bucketBalance: -800 } }, { returnDocument: 'after' }]], 'charged the gross 800, as today, with $inc');
+  assert.equal(seen.agencySave.mock.callCount(), 0);
   assert.equal(seen.agencyPayouts[0].bucketUsed, 800);
   assert.deepEqual(entries(leads[0]), [{ amount: 300, clawbackDeducted: 200 }]);
   assert.equal(leads[0].agencyPaymentStatus, 'received');

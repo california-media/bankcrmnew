@@ -2096,8 +2096,6 @@ exports.payFromBucketAgent = async (req, res) => {
     const agency = await User.findById(agencyIds[0]);
     if (!agency) return res.status(404).json({ message: 'Agency not found' });
 
-    const bucketAvailable = agency.bucketBalance || 0;
-
     // One lead at a time: the agent's payout first repays their clawback debt
     // (re-read per lead). The bucket still pays the full net, as before; the
     // deducted part is MySilah's. A lead clawed back meanwhile is skipped and
@@ -2132,8 +2130,9 @@ exports.payFromBucketAgent = async (req, res) => {
     }
     if (!paid.length) return res.status(400).json({ message: 'Some leads not found or already paid' });
 
-    agency.bucketBalance = bucketAvailable - netTotal;
-    await agency.save();
+    // $inc, not read-then-save: a clawback refund ($inc) that lands while the
+    // leads are paid must not be overwritten. Same amount as before.
+    const charged = await User.findByIdAndUpdate(agencyIds[0], { $inc: { bucketBalance: -netTotal } }, { returnDocument: 'after' });
 
     await AgencyPayout.create({
       agency: agencyIds[0],
@@ -2147,7 +2146,7 @@ exports.payFromBucketAgent = async (req, res) => {
 
     await notifyAgentsPaid(paid, req.user._id);
 
-    res.json({ count: paid.length, bucketBalance: agency.bucketBalance });
+    res.json({ count: paid.length, bucketBalance: charged?.bucketBalance });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -2206,8 +2205,6 @@ exports.payFromBucketFull = async (req, res) => {
     const agency = await User.findById(agencyIds[0]);
     if (!agency) return res.status(404).json({ message: 'Agency not found' });
 
-    const bucketAvailable = agency.bucketBalance || 0;
-
     // One lead at a time: the agent's payout first repays their clawback debt
     // (re-read per lead). The bucket still pays the full gross, as before; the
     // deducted part is MySilah's. A lead clawed back meanwhile is skipped and
@@ -2244,8 +2241,9 @@ exports.payFromBucketFull = async (req, res) => {
     }
     if (!paid.length) return res.status(400).json({ message: 'Some leads not found or already received/paid' });
 
-    agency.bucketBalance = bucketAvailable - grossTotal;
-    await agency.save();
+    // $inc, not read-then-save: a clawback refund ($inc) that lands while the
+    // leads are paid must not be overwritten. Same amount as before.
+    const charged = await User.findByIdAndUpdate(agencyIds[0], { $inc: { bucketBalance: -grossTotal } }, { returnDocument: 'after' });
 
     await AgencyPayout.create({
       agency: agencyIds[0],
@@ -2259,7 +2257,7 @@ exports.payFromBucketFull = async (req, res) => {
 
     await notifyAgentsPaid(paid, req.user._id);
 
-    res.json({ count: paid.length, bucketBalance: agency.bucketBalance });
+    res.json({ count: paid.length, bucketBalance: charged?.bucketBalance });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

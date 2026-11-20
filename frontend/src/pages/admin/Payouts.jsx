@@ -9,10 +9,11 @@ import {
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../../api/client';
 import { aed } from '../../utils/dirham';
+import { clawbackDeductions } from '../../utils/clawback';
 
 
-const COMM_COLORS = { payable: 'cyan', pending: 'gold', paid: 'green', none: 'default' };
-const COMM_LABELS = { payable: 'Payout Ready for Agent', pending: 'Awaiting Receipt', paid: 'Paid', none: '—' };
+const COMM_COLORS = { payable: 'cyan', pending: 'gold', paid: 'green', clawed_back: 'red', none: 'default' };
+const COMM_LABELS = { payable: 'Payout Ready for Agent', pending: 'Awaiting Receipt', paid: 'Paid', clawed_back: 'Clawed back', none: '—' };
 
 export default function Payouts() {
   const navigate = useNavigate();
@@ -85,6 +86,14 @@ export default function Payouts() {
       setPaying(false);
     }
   };
+
+  // Hold release pays the held amount; clawback debt is repaid out of it first.
+  const holdReleaseClawback = (list) => clawbackDeductions(list.map((h) => ({
+    agentId: h.agent?._id, net: h.holdAmount || 0, due: h.agent?.clawbackDue || 0,
+  })));
+  const clawbackLine = ({ deducted, sent }) => deducted > 0
+    ? <div>Agent receives {aed(sent)} ({aed(deducted)} clawback deducted)</div>
+    : null;
 
   const releaseHold = async (leadId) => {
     try {
@@ -186,6 +195,11 @@ export default function Payouts() {
     : null;
   const holdAmount = holdPct > 0 ? Math.round(modalCardLeads.reduce((s, l) => s + (l.commission || 0), 0) * holdPct / 100) : 0;
   const netPayout = modalTotal - holdAmount;
+  // Clawback debt the backend will repay out of this payout (per agent, capped at their net).
+  const modalClawback = clawbackDeductions(modalLeads.map((l) => {
+    const hold = l.productType === 'credit_card' && holdPct > 0 ? Math.round((l.commission || 0) * holdPct / 100) : 0;
+    return { agentId: l.agent?._id, net: (l.commission || 0) - hold, due: l.agent?.clawbackDue || 0 };
+  }));
   const bucketRequired = payModal.mode === 'bucket-full' ? modalGrossTotal : netPayout;
   const insufficientBucket = (payModal.mode === 'bucket' || payModal.mode === 'bucket-full')
     && modalAgency && (modalAgency.bucketBalance || 0) < bucketRequired;
@@ -365,7 +379,7 @@ export default function Payouts() {
       render: (_, row) => (
         <Popconfirm
           title="Release hold?"
-          description={<>Release {aed(row.holdAmount)} to agent?</>}
+          description={<><div>Release {aed(row.holdAmount)} to agent?</div>{clawbackLine(holdReleaseClawback([row]))}</>}
           onConfirm={() => releaseHold(row._id)}
           okText="Release"
         >
@@ -408,8 +422,8 @@ export default function Payouts() {
         <div style={{ lineHeight: 1.3 }}>
           <span style={{ fontWeight: 700 }}>{aed(row.commission)}</span>
           <div>
-            <Tag color={row.commissionStatus === 'paid' ? 'green' : row.commissionStatus === 'payable' ? 'cyan' : row.commissionStatus === 'pending' ? 'gold' : 'default'} style={{ margin: 0, fontSize: 10 }}>
-              {row.commissionStatus === 'none' ? 'Not started' : row.commissionStatus}
+            <Tag color={row.commissionStatus === 'paid' ? 'green' : row.commissionStatus === 'payable' ? 'cyan' : row.commissionStatus === 'pending' ? 'gold' : row.commissionStatus === 'clawed_back' ? 'red' : 'default'} style={{ margin: 0, fontSize: 10 }}>
+              {row.commissionStatus === 'none' ? 'Not started' : row.commissionStatus === 'clawed_back' ? 'Clawed back' : row.commissionStatus}
             </Tag>
           </div>
         </div>
@@ -431,11 +445,30 @@ export default function Payouts() {
     },
     {
       title: '',
-      render: (_, row) => row.agencyOverrideStatus === 'pending' && (
-        <Button size="small" type="primary" loading={payingOverrideId === row._id} onClick={() => payOverride(row._id)}>
-          Mark Paid
-        </Button>
-      ),
+      render: (_, row) => {
+        if (row.agencyOverrideStatus !== 'pending') return null;
+        const btn = (onClick) => (
+          <Button size="small" type="primary" loading={payingOverrideId === row._id} onClick={onClick}>
+            Mark Paid
+          </Button>
+        );
+        const cb = clawbackDeductions([{
+          agentId: row.agencyOverrideAgency?._id,
+          net: row.agencyOverrideAmount || 0,
+          due: row.agencyOverrideAgency?.clawbackDue || 0,
+        }]);
+        if (cb.deducted <= 0) return btn(() => payOverride(row._id));
+        return (
+          <Popconfirm
+            title="Mark referral bonus paid?"
+            description={clawbackLine(cb)}
+            onConfirm={() => payOverride(row._id)}
+            okText="Mark Paid"
+          >
+            {btn()}
+          </Popconfirm>
+        );
+      },
     },
   ];
 
@@ -582,7 +615,7 @@ export default function Payouts() {
                 {selectedHoldKeys.length > 0 && (
                   <Popconfirm
                     title={`Release ${selectedHoldKeys.length} hold(s)?`}
-                    description={<>This will release {aed(holds.filter(h => selectedHoldKeys.includes(h._id)).reduce((s, h) => s + (h.holdAmount || 0), 0))} to agents.</>}
+                    description={<><div>This will release {aed(holds.filter(h => selectedHoldKeys.includes(h._id)).reduce((s, h) => s + (h.holdAmount || 0), 0))} to agents.</div>{clawbackLine(holdReleaseClawback(holds.filter(h => selectedHoldKeys.includes(h._id))))}</>}
                     onConfirm={() => bulkRelease(selectedHoldKeys)}
                     okText="Release"
                     okButtonProps={{ danger: false }}
@@ -599,7 +632,7 @@ export default function Payouts() {
                 )}
                 <Popconfirm
                   title={`Release all ${holds.length} holds?`}
-                  description={<>This will release {aed(stats.totalHeld)} total to agents.</>}
+                  description={<><div>This will release {aed(stats.totalHeld)} total to agents.</div>{clawbackLine(holdReleaseClawback(holds))}</>}
                   onConfirm={() => bulkRelease(null)}
                   okText="Release All"
                   okButtonProps={{ danger: false }}
@@ -747,8 +780,10 @@ export default function Payouts() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#64748b' }}>
           <InfoCircleOutlined />
           {holdPct > 0
-            ? <>Agent receives {aed(netPayout)}. {aed(holdAmount)} held until clawback period expires.</>
-            : 'Full commission will be paid to agents.'}
+            ? <>Agent receives {aed(modalClawback.deducted > 0 ? modalClawback.sent : netPayout)}{modalClawback.deducted > 0 && <> ({aed(modalClawback.deducted)} clawback deducted)</>}. {aed(holdAmount)} held until clawback period expires.</>
+            : modalClawback.deducted > 0
+              ? <>Agent receives {aed(modalClawback.sent)} ({aed(modalClawback.deducted)} clawback deducted).</>
+              : 'Full commission will be paid to agents.'}
           {payModal.mode === 'bucket' && ' Funded from the agency\'s bucket balance.'}
           {payModal.mode === 'bucket-full' && ' The agency never paid for these leads — the full gross commission is deducted from their bucket balance to settle both the agency\'s debt and this agent payout.'}
         </div>

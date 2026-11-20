@@ -19,3 +19,12 @@ test('no rows or missing values give zero', () => {
   assert.deepEqual(clawbackDeductions([]), { deducted: 0, sent: 0 });
   assert.deepEqual(clawbackDeductions([{ agentId: 'A', net: 100 }]), { deducted: 0, sent: 100 });
 });
+
+test('SA Differ status tag: paid green, clawed back red, anything else pending gold', async () => {
+  const { overrideStatusTag } = await import('./clawback.js');
+  assert.equal(typeof overrideStatusTag, 'function');
+  assert.deepEqual(overrideStatusTag('paid'), { color: 'green', label: 'Paid' });
+  assert.deepEqual(overrideStatusTag('clawed_back'), { color: 'red', label: 'Clawed back' });
+  assert.deepEqual(overrideStatusTag('pending'), { color: 'gold', label: 'Pending' });
+  assert.deepEqual(overrideStatusTag(undefined), { color: 'gold', label: 'Pending' });
+});

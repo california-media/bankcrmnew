@@ -9,7 +9,7 @@ import {
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../../api/client';
 import { aed } from '../../utils/dirham';
-import { clawbackDeductions } from '../../utils/clawback';
+import { clawbackDeductions, overrideStatusTag } from '../../utils/clawback';
 
 
 const COMM_COLORS = { payable: 'cyan', pending: 'gold', paid: 'green', clawed_back: 'red', none: 'default' };
@@ -437,11 +437,10 @@ export default function Payouts() {
     },
     {
       title: 'SA Differ Status',
-      render: (_, row) => (
-        <Tag color={row.agencyOverrideStatus === 'paid' ? 'green' : 'gold'}>
-          {row.agencyOverrideStatus === 'paid' ? 'Paid' : 'Pending'}
-        </Tag>
-      ),
+      render: (_, row) => {
+        const tag = overrideStatusTag(row.agencyOverrideStatus);
+        return <Tag color={tag.color}>{tag.label}</Tag>;
+      },
     },
     {
       title: '',

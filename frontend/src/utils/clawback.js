@@ -17,3 +17,10 @@ export function clawbackDeductions(rows) {
   }
   return { deducted, sent: total - deducted };
 }
+
+// Payouts "SA Differ Status" tag: a clawed-back override is red, not "Pending".
+export function overrideStatusTag(status) {
+  if (status === 'paid') return { color: 'green', label: 'Paid' };
+  if (status === 'clawed_back') return { color: 'red', label: 'Clawed back' };
+  return { color: 'gold', label: 'Pending' };
+}

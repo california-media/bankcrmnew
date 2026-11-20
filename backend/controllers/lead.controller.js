@@ -18,6 +18,7 @@ const XLSX = require('xlsx');
 const CoinTransaction = require('../models/CoinTransaction');
 const { dubaiMonthRange, EARNED_COINS_MATCH } = require('../utils/coins');
 const { maskName, displayName } = require('../utils/coinsShape');
+const Clawback = require('../models/Clawback');
 const { clawbackWindow, planClawback, isClawedBack, CLAWED_BACK_MESSAGE, payOnLead } = require('../services/clawback.service');
 
 const normalizePhone = (p) => {
@@ -41,6 +42,12 @@ const POPULATE_FIELDS = [
   { path: 'assignedSalesEmployee', select: 'name email employeeType' },
 ];
 exports.POPULATE_FIELDS = POPULATE_FIELDS;
+
+// Admin-only: the agent and override agency also carry their clawback debt.
+// POPULATE_FIELDS stays as is because it shapes non-admin responses too.
+const ADMIN_HOLD_POPULATE = POPULATE_FIELDS.map((p) => (
+  p.path === 'agent' || p.path === 'agencyOverrideAgency' ? { ...p, select: 'name email clawbackDue' } : p
+));
 
 /**
  * POST /api/leads  (agent)
@@ -519,9 +526,9 @@ exports.listAll = async (req, res) => {
   try {
     const leads = await Lead.find()
       .populate('bank', 'name code hasSpend hasCpv hasActivation')
-      .populate('agent', 'name email')
+      .populate('agent', 'name email clawbackDue')
       .populate('agency', 'name email')
-      .populate('agencyOverrideAgency', 'name email')
+      .populate('agencyOverrideAgency', 'name email clawbackDue')
       .populate('assignedEmployee', 'name email')
       .populate('assignedCpvEmployee', 'name email employeeType')
       .populate('assignedSalesEmployee', 'name email employeeType')
@@ -1857,7 +1864,7 @@ exports.markAgencyOverridePaid = async (req, res) => {
 exports.listHolds = async (req, res) => {
   try {
     const leads = await Lead.find({ holdAmount: { $gt: 0 }, holdReleased: { $ne: true }, productType: 'credit_card' })
-      .populate(POPULATE_FIELDS)
+      .populate(ADMIN_HOLD_POPULATE)
       .sort({ commissionPaidAt: -1 });
     res.json(leads);
   } catch (err) {
@@ -2937,7 +2944,20 @@ exports.myLedger = async (req, res) => {
     const ledger = await commissionService.getAgentLedger(req.user._id);
     const now = new Date();
     const bonus = await commissionService.getMonthlyBonus(req.user._id, now.getFullYear(), now.getMonth());
-    res.json({ ...ledger, monthlyBonus: bonus });
+    const me = await User.findById(req.user._id).select('clawbackDue').lean();
+    const records = await Clawback.find({ agent: req.user._id })
+      .sort({ createdAt: -1 })
+      .populate('lead', 'leadNumber customerName')
+      .lean();
+    const clawbacks = records.map((c) => ({
+      _id: c._id,
+      leadNumber: c.lead?.leadNumber,
+      customerName: c.lead?.customerName,
+      amount: (c.agentDebt || 0) + (c.agentLost || 0),
+      reason: c.reason,
+      createdAt: c.createdAt,
+    }));
+    res.json({ ...ledger, monthlyBonus: bonus, clawbackDue: me?.clawbackDue || 0, clawbacks });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

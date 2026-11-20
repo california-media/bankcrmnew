@@ -123,7 +123,8 @@ exports.earnings = async (req, res) => {
       updatedAt: l.updatedAt,
     }));
     const sum = (st) => rows.filter((r) => r.paymentStatus === st).reduce((a, r) => a + (r.amount || 0), 0);
-    res.json({ pending: sum('pending'), paid: sum('paid'), total: sum('pending') + sum('paid'), leads: rows });
+    const me = await User.findById(req.user._id).select('clawbackDue').lean();
+    res.json({ pending: sum('pending'), paid: sum('paid'), total: sum('pending') + sum('paid'), clawbackDue: me?.clawbackDue || 0, leads: rows });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

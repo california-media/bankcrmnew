@@ -7,7 +7,7 @@ const HIDDEN_ON_SUB_LEAD = [
   'phone', 'email',
   'commission', 'grossCommission', 'commissionStatus', 'commissionPaidAt', 'payoutHistory',
   'agentCommissionType', 'agentCommissionValue',
-  'holdAmount', 'holdReleased', 'holdReleasedAt', 'clawbackUntil',
+  'holdAmount', 'holdReleased', 'holdReleasedAt', 'clawbackUntil', 'holdClawbackDeducted',
   'agencyPaymentStatus',
 ];
 
@@ -35,6 +35,7 @@ const redactForSuperAgent = (leadDoc) => {
   delete out.agencyOverrideAmount;
   delete out.agencyOverrideStatus;
   delete out.agencyOverridePaidAt;
+  delete out.agencyOverrideClawbackDeducted;
   delete out.agencyOverrideAgency;
   delete out.superAgent;
   return out;

@@ -508,6 +508,8 @@ exports.listForAgency = async (req, res) => {
         delete out.payoutHistory;
         delete out.agentCommissionType;
         delete out.agentCommissionValue;
+        delete out.holdClawbackDeducted;
+        delete out.agencyOverrideClawbackDeducted;
         return out;
       });
       return res.json(redacted);
@@ -914,6 +916,7 @@ exports.updateCpv = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.cpvDone = true;
     const cpvNote = req.body.note ? String(req.body.note).trim() : undefined;
     if (cpvNote) lead.cpvNote = cpvNote;
@@ -960,6 +963,7 @@ exports.updateActivate = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.activateDone = true;
     const activateNote = req.body.note ? String(req.body.note).trim() : undefined;
     if (activateNote) lead.activateNote = activateNote;
@@ -1006,6 +1010,7 @@ exports.updateSpend = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.spendDone = true;
     const spendNote = req.body.note ? String(req.body.note).trim() : undefined;
     if (spendNote) lead.spendNote = spendNote;
@@ -1045,6 +1050,7 @@ exports.updatePdcChq = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.pdcChqDone = true;
     const note = req.body.note ? String(req.body.note).trim() : undefined;
     if (note) lead.pdcChqNote = note;
@@ -1084,6 +1090,7 @@ exports.updateFreshAccountOpen = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.freshAccountOpenDone = true;
     const note = req.body.note ? String(req.body.note).trim() : undefined;
     if (note) lead.freshAccountOpenNote = note;
@@ -1123,6 +1130,7 @@ exports.updateFreshStl = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.freshStlDone = true;
     const note = req.body.note ? String(req.body.note).trim() : undefined;
     if (note) lead.freshStlNote = note;
@@ -1162,6 +1170,7 @@ exports.updateBuyoutAccountOpen = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.buyoutAccountOpenDone = true;
     const note = req.body.note ? String(req.body.note).trim() : undefined;
     if (note) lead.buyoutAccountOpenNote = note;
@@ -1201,6 +1210,7 @@ exports.updateBuyoutLlReceived = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.buyoutLlReceivedDone = true;
     const note = req.body.note ? String(req.body.note).trim() : undefined;
     if (note) lead.buyoutLlReceivedNote = note;
@@ -1240,6 +1250,7 @@ exports.updateBuyoutMcSubmitted = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.buyoutMcSubmittedDone = true;
     const note = req.body.note ? String(req.body.note).trim() : undefined;
     if (note) lead.buyoutMcSubmittedNote = note;
@@ -1279,6 +1290,7 @@ exports.updateBuyoutClReceived = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.buyoutClReceivedDone = true;
     const note = req.body.note ? String(req.body.note).trim() : undefined;
     if (note) lead.buyoutClReceivedNote = note;
@@ -1318,6 +1330,7 @@ exports.updateBuyoutStl = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.buyoutStlDone = true;
     const note = req.body.note ? String(req.body.note).trim() : undefined;
     if (note) lead.buyoutStlNote = note;
@@ -1357,6 +1370,7 @@ exports.updateSmeAccountOpen = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.smeAccountOpenDone = true;
     const note = req.body.note ? String(req.body.note).trim() : undefined;
     if (note) lead.smeAccountOpenNote = note;
@@ -1396,6 +1410,7 @@ exports.updateSmeBuyoutAccountOpen = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.smeBuyoutAccountOpenDone = true;
     const note = req.body.note ? String(req.body.note).trim() : undefined;
     if (note) lead.smeBuyoutAccountOpenNote = note;
@@ -1435,6 +1450,7 @@ exports.updateSmeBuyoutLl = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.smeBuyoutLlDone = true;
     const note = req.body.note ? String(req.body.note).trim() : undefined;
     if (note) lead.smeBuyoutLlNote = note;
@@ -1474,6 +1490,7 @@ exports.updateSmeBuyoutMc = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.smeBuyoutMcDone = true;
     const note = req.body.note ? String(req.body.note).trim() : undefined;
     if (note) lead.smeBuyoutMcNote = note;
@@ -1513,6 +1530,7 @@ exports.updateSmeBuyoutCl = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.smeBuyoutClDone = true;
     const note = req.body.note ? String(req.body.note).trim() : undefined;
     if (note) lead.smeBuyoutClNote = note;
@@ -1552,6 +1570,7 @@ exports.updatePosPdc = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.posPdcDone = true;
     const note = req.body.note ? String(req.body.note).trim() : undefined;
     if (note) lead.posPdcNote = note;
@@ -1591,6 +1610,7 @@ exports.updatePosDda = async (req, res) => {
       lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
     }
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
     lead.posDdaDone = true;
     const note = req.body.note ? String(req.body.note).trim() : undefined;
     if (note) lead.posDdaNote = note;
@@ -1634,6 +1654,7 @@ function makeMilestoneHandler({ doneField, noteField, statusLabel, notifTitle, n
         lead = await Lead.findOne({ _id: req.params.id, agency: req.user._id });
       }
       if (!lead) return res.status(404).json({ message: 'Lead not found' });
+      if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
       lead[doneField] = true;
       const note = req.body.note ? String(req.body.note).trim() : undefined;
       if (note) lead[noteField] = note;
@@ -2337,10 +2358,9 @@ exports.adminPayFromBucket = async (req, res) => {
     const agency = await User.findById(agencyIds[0]);
     if (!agency) return res.status(404).json({ message: 'Agency not found' });
 
-    const bucketAvailable = agency.bucketBalance || 0;
-
-    agency.bucketBalance = bucketAvailable - total;
-    await agency.save();
+    // $inc, not read-then-save: a clawback refund ($inc) that lands meanwhile
+    // must not be overwritten. Same amount as before.
+    const charged = await User.findByIdAndUpdate(agencyIds[0], { $inc: { bucketBalance: -total } }, { returnDocument: 'after' });
 
     await Lead.updateMany(
       { _id: { $in: leadIds } },
@@ -2382,7 +2402,7 @@ exports.adminPayFromBucket = async (req, res) => {
       );
     } catch (_) {}
 
-    res.json({ count: leads.length, bucketBalance: agency.bucketBalance });
+    res.json({ count: leads.length, bucketBalance: charged?.bucketBalance });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -2756,6 +2776,8 @@ exports.getOne = async (req, res) => {
       delete out.payoutHistory;
       delete out.agentCommissionType;
       delete out.agentCommissionValue;
+      delete out.holdClawbackDeducted;
+      delete out.agencyOverrideClawbackDeducted;
     }
     if (req.user.role === 'agency') {
       // What the app needs to show the Clawback action. Only the agency's own
@@ -2928,6 +2950,8 @@ exports.listAssigned = async (req, res) => {
       delete out.payoutHistory;
       delete out.agentCommissionType;
       delete out.agentCommissionValue;
+      delete out.holdClawbackDeducted;
+      delete out.agencyOverrideClawbackDeducted;
       return out;
     });
     res.json(redacted);
@@ -3030,6 +3054,9 @@ exports.adminDeleteLead = async (req, res) => {
   try {
     const lead = await Lead.findById(req.params.id);
     if (!lead) return res.status(404).json({ message: 'Lead not found' });
+    // Its Clawback record, the debt it put on people and the refund it made
+    // point at this lead: it stays.
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
 
     // Once real money has moved for this lead — agent paid, or agency has
     // paid/settled with the platform — deleting it would silently erase that

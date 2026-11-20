@@ -121,3 +121,70 @@ test('admin listHolds populates agent and agencyOverrideAgency with clawbackDue,
   assert.equal(leadCtrl.POPULATE_FIELDS.find((s) => s.path === 'agent').select, 'name email');
   assert.equal(leadCtrl.POPULATE_FIELDS.find((s) => s.path === 'agencyOverrideAgency').select, 'name email');
 });
+
+// ── Redaction of the new agent-money fields ──────────────────────────
+// holdClawbackDeducted / agencyOverrideClawbackDeducted are reward money: hidden
+// wherever the agent's commission is hidden (super agent on a sub-agent's lead,
+// Coordinator list, CPV/Sales list, every non-Account employee on getOne).
+
+const AGENCY = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+const CLAW_MONEY = ['holdClawbackDeducted', 'agencyOverrideClawbackDeducted', 'payoutHistory', 'commission'];
+
+const moneyLead = () => {
+  const fields = {
+    _id: '5aaaaaaaaaaaaaaaaaaaaaa1',
+    customerName: 'Claire',
+    agency: AGENCY,
+    agent: { _id: AGENT, name: 'Sub' },
+    commission: 400,
+    commissionStatus: 'paid',
+    holdAmount: 0,
+    holdClawbackDeducted: 150,
+    agencyOverrideAmount: 50,
+    agencyOverrideStatus: 'paid',
+    agencyOverrideClawbackDeducted: 20,
+    payoutHistory: [{ amount: 100, clawbackDeducted: 300 }],
+  };
+  return { ...fields, toObject: () => JSON.parse(JSON.stringify(fields)) };
+};
+
+const assertNoClawMoney = (out, who) => {
+  for (const k of CLAW_MONEY) assert.equal(k in out, false, `${who}: ${k}`);
+};
+
+test('super agent on a sub-agent lead: no hold / override clawback deductions', () => {
+  const out = superCtrl.redactForSuperAgent(moneyLead());
+  assertNoClawMoney(out, 'super agent');
+  assert.equal(out.myCommission, 50);
+});
+
+test('Coordinator lead list: no clawback deductions', async (t) => {
+  t.mock.method(Lead, 'find', () => chainOf([moneyLead()]));
+  const res = fakeRes();
+  await leadCtrl.listForAgency({ user: { _id: 'bbbbbbbbbbbbbbbbbbbbbbbb', role: 'employee', employeeType: 'coordinator', agency: AGENCY } }, res);
+  assert.equal(res.body.length, 1);
+  assertNoClawMoney(res.body[0], 'coordinator list');
+});
+
+test('CPV / Sales assigned list: no clawback deductions', async (t) => {
+  t.mock.method(Lead, 'find', () => chainOf([moneyLead()]));
+  const res = fakeRes();
+  await leadCtrl.listAssigned({ user: { _id: 'bbbbbbbbbbbbbbbbbbbbbbbb', role: 'employee', employeeType: 'cpv', agency: AGENCY } }, res);
+  assert.equal(res.body.length, 1);
+  assertNoClawMoney(res.body[0], 'assigned list');
+});
+
+test('getOne: Coordinator / CPV / Sales get no clawback deductions; Account Access keeps them', async (t) => {
+  for (const employeeType of ['coordinator', 'cpv', 'sales']) {
+    t.mock.method(Lead, 'findOne', () => chainOf(moneyLead()));
+    const res = fakeRes();
+    await leadCtrl.getOne({ user: { _id: 'bbbbbbbbbbbbbbbbbbbbbbbb', role: 'employee', employeeType, agency: AGENCY }, params: { id: '5aaaaaaaaaaaaaaaaaaaaaa1' } }, res);
+    assert.equal(res.statusCode, 200);
+    assertNoClawMoney(res.body, employeeType);
+  }
+  t.mock.method(Lead, 'findOne', () => chainOf(moneyLead()));
+  const res = fakeRes();
+  await leadCtrl.getOne({ user: { _id: 'bbbbbbbbbbbbbbbbbbbbbbbb', role: 'employee', employeeType: 'account', agency: AGENCY }, params: { id: '5aaaaaaaaaaaaaaaaaaaaaa1' } }, res);
+  assert.equal(res.body.holdClawbackDeducted, 150);
+  assert.equal(res.body.agencyOverrideClawbackDeducted, 20);
+});

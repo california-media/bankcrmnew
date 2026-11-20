@@ -225,8 +225,9 @@ exports.submitPayout = async (req, res) => {
       );
     }
 
-    agency.bucketBalance = bucketAvailable - bucketUsed + overage;
-    await agency.save();
+    // $inc, not read-then-save: a clawback refund ($inc) that lands meanwhile
+    // must not be overwritten. Same amounts as before; the check above uses the read.
+    const updated = await User.findByIdAndUpdate(agencyId, { $inc: { bucketBalance: overage - bucketUsed } }, { returnDocument: 'after' });
 
     const payout = await AgencyPayout.create({
       agency: agencyId,
@@ -282,7 +283,7 @@ exports.submitPayout = async (req, res) => {
       }
     } catch (_) {}
 
-    res.status(201).json({ payout, bucketBalance: agency.bucketBalance });
+    res.status(201).json({ payout, bucketBalance: updated?.bucketBalance });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

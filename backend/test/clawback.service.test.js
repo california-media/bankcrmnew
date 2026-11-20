@@ -116,6 +116,22 @@ test('planClawback: override pending, paid elsewhere, paid to the clawing agency
   assert.deepEqual([none.override.userId, none.override.lost, none.override.debt], [null, 0, 0]);
 });
 
+// The override already paid to the clawing agency is netted against its refund;
+// what the refund cannot cover is debt, never dropped.
+test('planClawback: override paid to the clawing agency, nothing to net it against → all of it is debt', () => {
+  const ctx = { clawingAgencyId: 'ag1' };
+  const own = { agent: 'a1', commission: 400, grossCommission: 600, commissionStatus: 'pending', agencyOverrideStatus: 'paid', agencyOverrideAgency: 'ag1', agencyOverrideAmount: 50 };
+
+  const unpaid = s.planClawback({ ...own, agencyPaymentStatus: 'pending' }, ctx);
+  assert.deepEqual(unpaid.agency, { paymentStatus: 'cancelled', refund: 0 });
+  assert.equal(unpaid.override.userId, 'ag1');
+  assert.deepEqual([unpaid.override.lost, unpaid.override.debt], [0, 50]);
+
+  const bigger = s.planClawback({ ...own, agencyPaymentStatus: 'received', agencyOverrideAmount: 700 }, ctx);
+  assert.deepEqual(bigger.agency, { paymentStatus: 'refunded', refund: 0 });
+  assert.deepEqual([bigger.override.lost, bigger.override.debt], [0, 100]);
+});
+
 test('planClawback: lead with no agent', () => {
   const p = s.planClawback(
     { agent: null, commission: 400, grossCommission: 600, commissionStatus: 'paid', holdAmount: 100 },

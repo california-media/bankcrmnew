@@ -434,3 +434,77 @@ test('payFromBucketFull: the bucket pays the gross as today; the agent gets the 
   assert.deepEqual(seen.saves[0].where, { clawedBackAt: null, commissionStatus: { $in: ['pending', 'none'] }, agencyPaymentStatus: 'pending' });
   assert.equal(dues[AGENT], 0);
 });
+
+// ── Agency bills paid from the bucket ────────────────────────────────
+// Same rule as the agent payouts above: the bucket only moves with $inc, so a
+// clawback refund ($inc) that lands between the read and the write is kept.
+
+const agencyPayoutCtrl = require('../controllers/agencyPayout.controller');
+
+// Reading the agency is the "read" of a read-then-save; the refund lands right after it.
+function refundAfterAgencyRead(t, seen, agency, refund) {
+  const stubbed = User.findById;
+  t.mock.method(User, 'findById', (id) => {
+    const q = stubbed(id);
+    if (String(id) === String(agency._id)) seen.bucketInDb += refund;
+    return q;
+  });
+}
+
+test('adminPayFromBucket: charges the bucket with $inc; a clawback refund that lands meanwhile is kept', async (t) => {
+  const agency = User.hydrate({ _id: AGENCY, role: 'agency', email: 'a@example.com', name: 'A', bucketBalance: 5000 });
+  const seen = stubWorld(t, {}, { agency });
+  const leads = [leadDoc({ agencyPaymentStatus: 'pending' }), leadDoc({ _id: LEAD_2, agencyPaymentStatus: 'pending', grossCommission: 300 })];
+  t.mock.method(Lead, 'find', async () => leads);
+  const updates = [];
+  t.mock.method(Lead, 'updateMany', async (...args) => { updates.push(args); return { modifiedCount: 2 }; });
+  refundAfterAgencyRead(t, seen, agency, 600);
+
+  const res = await run(ctrl.adminPayFromBucket, { body: { leadIds: [LEAD_1, LEAD_2] } });
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.deepEqual(seen.bucketWrites, [[AGENCY, { $inc: { bucketBalance: -1100 } }, { returnDocument: 'after' }]], 'charged 800 + 300, as today, with $inc');
+  assert.equal(seen.agencySave.mock.callCount(), 0, 'agency document never saved');
+  assert.equal(seen.bucketInDb, 5000 + 600 - 1100, 'refund kept');
+  assert.deepEqual(res.body, { count: 2, bucketBalance: 4500 });
+  assert.equal(seen.agencyPayouts[0].bucketUsed, 1100);
+  assert.equal(updates[0][1].agencyPaymentStatus, 'received');
+});
+
+test('submitPayout: the bucket moves by overage − bucket used with $inc; a clawback refund that lands meanwhile is kept', async (t) => {
+  const agency = User.hydrate({ _id: AGENCY, role: 'agency', email: 'a@example.com', name: 'A', bucketBalance: 5000 });
+  const seen = stubWorld(t, {}, { agency });
+  t.mock.method(Lead, 'find', async () => [leadDoc({ agencyPaymentStatus: 'pending' })]);
+  t.mock.method(Lead, 'updateMany', async () => ({ modifiedCount: 1 }));
+  refundAfterAgencyRead(t, seen, agency, 600);
+
+  // Bill 800: 700 paid + 300 from the bucket → 200 overage back into the bucket. Net −100, as today.
+  const res = fakeRes();
+  await agencyPayoutCtrl.submitPayout(
+    { user: { _id: AGENCY, role: 'agency' }, body: { leadIds: [LEAD_1], amountPaid: 700, bucketUsedAmount: 300, receiptNote: 'r' } },
+    res,
+  );
+  assert.equal(res.statusCode, 201, JSON.stringify(res.body));
+  assert.deepEqual(seen.bucketWrites, [[AGENCY, { $inc: { bucketBalance: -100 } }, { returnDocument: 'after' }]]);
+  assert.equal(seen.agencySave.mock.callCount(), 0, 'agency document never saved');
+  assert.equal(seen.bucketInDb, 5000 + 600 - 100, 'refund kept');
+  assert.equal(res.body.bucketBalance, 5500);
+  assert.equal(seen.agencyPayouts[0].bucketUsed, 300);
+  assert.equal(seen.agencyPayouts[0].bucketAdded, 200);
+});
+
+test('submitPayout: the bucket check still uses the balance read (not enough → 400, nothing written)', async (t) => {
+  const agency = User.hydrate({ _id: AGENCY, role: 'agency', email: 'a@example.com', name: 'A', bucketBalance: 100 });
+  const seen = stubWorld(t, {}, { agency });
+  t.mock.method(Lead, 'find', async () => [leadDoc({ agencyPaymentStatus: 'pending' })]);
+  const updateMany = t.mock.method(Lead, 'updateMany', async () => ({ modifiedCount: 1 }));
+  const res = fakeRes();
+  await agencyPayoutCtrl.submitPayout(
+    { user: { _id: AGENCY, role: 'agency' }, body: { leadIds: [LEAD_1], amountPaid: 0, bucketUsedAmount: 800 } },
+    res,
+  );
+  assert.equal(res.statusCode, 400);
+  assert.match(res.body.message, /Insufficient payment/);
+  assert.equal(seen.bucketWrites.length, 0);
+  assert.equal(seen.agencySave.mock.callCount(), 0);
+  assert.equal(updateMany.mock.callCount(), 0);
+});

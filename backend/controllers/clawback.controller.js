@@ -19,6 +19,29 @@ const notify = async (recipients, data, actorId) => {
   }
 };
 
+const NOTE_TRIES = 5;
+
+// CN-YYYY-NNNN like creditNote.controller (count + 1), but past the highest
+// number of this year too (admin can delete notes, so count + 1 may be taken).
+// A number taken meanwhile (E11000) → the next one, up to NOTE_TRIES.
+const createCreditNote = async (fields) => {
+  const prefix = `CN-${new Date().getFullYear()}-`;
+  const count = await CreditNote.countDocuments();
+  const last = await CreditNote.findOne({ noteNumber: { $regex: `^${prefix}\\d+$` } })
+    .sort({ noteNumber: -1 })
+    .select('noteNumber')
+    .lean();
+  let n = Math.max(count, Number(last?.noteNumber?.slice(prefix.length)) || 0) + 1;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await CreditNote.create({ ...fields, noteNumber: `${prefix}${String(n).padStart(4, '0')}` });
+    } catch (err) {
+      if (err?.code !== 11000 || attempt >= NOTE_TRIES) throw err;
+      n += 1;
+    }
+  }
+};
+
 /**
  * POST /api/leads/:id/clawback  (agency owner)
  * Body: { reason }
@@ -89,22 +112,6 @@ exports.clawback = async (req, res) => {
     });
 
     const leadNo = claimed.leadNumber || String(claimed._id);
-    if (agency.refund > 0) {
-      // Same numbering as creditNote.controller create
-      const count = await CreditNote.countDocuments();
-      await CreditNote.create({
-        agency: req.user._id,
-        lead: claimed._id,
-        amount: agency.refund,
-        reason: `Clawback ${leadNo}: ${reason}`,
-        noteNumber: `CN-${new Date().getFullYear()}-${String(count + 1).padStart(4, '0')}`,
-        status: 'settled',
-        createdBy: req.user._id,
-        settledBy: req.user._id,
-        settledAt: now,
-      });
-    }
-
     const { customerName } = claimed;
     // Money lines are not copied to Coordinators ("all access except payment").
     const rewardNote = (amount) => ({
@@ -137,6 +144,25 @@ exports.clawback = async (req, res) => {
       }, req.user._id);
     } catch (err) {
       console.error('[clawback] admin notification failed:', err);
+    }
+
+    // Accounting record of the refund. The money has already moved and everyone
+    // has been told: a failure here is logged for admin, never a failed clawback.
+    if (agency.refund > 0) {
+      try {
+        await createCreditNote({
+          agency: req.user._id,
+          lead: claimed._id,
+          amount: agency.refund,
+          reason: `Clawback ${leadNo}: ${reason}`,
+          status: 'settled',
+          createdBy: req.user._id,
+          settledBy: req.user._id,
+          settledAt: now,
+        });
+      } catch (err) {
+        console.error(`[clawback] credit note for lead ${claimed._id} (AED ${agency.refund}) not created:`, err);
+      }
     }
 
     const fresh = await Lead.findById(claimed._id).populate(POPULATE_FIELDS);

@@ -56,23 +56,26 @@ const planClawback = (lead, { clawingAgencyId }) => {
     }
   }
 
+  const unpaid = !lead.agencyPaymentStatus || lead.agencyPaymentStatus === 'pending';
+
   const recipientId = idOf(lead.agencyOverrideAgency);
   const overrideAmount = money(lead.agencyOverrideAmount);
   const override = { userId: recipientId, lost: 0, debt: 0 };
-  let overridePaidToClawingAgency = 0;
+  // Override already paid to the clawing agency itself: netted against its
+  // refund; what the refund cannot cover (unpaid lead, override > gross) is debt.
+  let netted = 0;
   if (recipientId) {
     if (lead.agencyOverrideStatus === 'pending') {
       override.lost = overrideAmount;
     } else if (lead.agencyOverrideStatus === 'paid') {
-      if (recipientId === String(clawingAgencyId)) overridePaidToClawingAgency = overrideAmount;
-      else override.debt = overrideAmount;
+      if (recipientId === String(clawingAgencyId)) netted = unpaid ? 0 : Math.min(gross, overrideAmount);
+      override.debt = overrideAmount - netted;
     }
   }
 
-  const unpaid = !lead.agencyPaymentStatus || lead.agencyPaymentStatus === 'pending';
   const agency = unpaid
     ? { paymentStatus: 'cancelled', refund: 0 }
-    : { paymentStatus: 'refunded', refund: Math.max(0, gross - overridePaidToClawingAgency) };
+    : { paymentStatus: 'refunded', refund: gross - netted };
 
   return { agent, override, agency };
 };

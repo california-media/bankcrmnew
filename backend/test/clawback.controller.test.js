@@ -9,6 +9,7 @@ const CreditNote = require('../models/CreditNote');
 const Invoice = require('../models/Invoice');
 const EmployeeStatus = require('../models/EmployeeStatus');
 const Notification = require('../models/Notification');
+const LeadDeletionLog = require('../models/LeadDeletionLog');
 const commissionService = require('../services/commission.service');
 const router = require('../routes/lead.routes');
 const leadCtrl = require('../controllers/lead.controller');
@@ -60,7 +61,7 @@ const leadFields = (extra = {}) => ({
 const leadDoc = (extra) => Lead.hydrate(leadFields(extra));
 
 // Stubs every model call the clawback endpoint makes and records them.
-function stubClawback(t, { found, claimed = found, card = { clawbackDays: 30 }, admins = [ADMIN] } = {}) {
+function stubClawback(t, { found, claimed = found, card = { clawbackDays: 30 }, admins = [ADMIN], lastNote = null } = {}) {
   const seen = { findOne: [], claim: [], leadUpdate: [], userUpdate: [], clawback: [], creditNote: [], notifications: [] };
   t.mock.timers.enable({ apis: ['Date'], now: NOW });
   seen.findOneMock = t.mock.method(Lead, 'findOne', async (f) => { seen.findOne.push(f); return found; });
@@ -70,6 +71,12 @@ function stubClawback(t, { found, claimed = found, card = { clawbackDays: 30 }, 
   t.mock.method(User, 'updateOne', async (...args) => { seen.userUpdate.push(args); return { acknowledged: true }; });
   t.mock.method(Clawback, 'create', async (doc) => { seen.clawback.push(doc); return { _id: '6bbbbbbbbbbbbbbbbbbbbbb1', ...doc, createdAt: NOW }; });
   t.mock.method(CreditNote, 'countDocuments', async () => 4);
+  // Highest note number already used this year (null: none).
+  t.mock.method(CreditNote, 'findOne', (f) => {
+    seen.lastNoteQuery = f;
+    const q = { sort: () => q, select: () => q, lean: async () => (lastNote ? { noteNumber: lastNote } : null) };
+    return q;
+  });
   t.mock.method(CreditNote, 'create', async (doc) => { seen.creditNote.push(doc); return doc; });
   t.mock.method(Lead, 'findById', () => ({ populate: async () => found }));
   t.mock.method(User, 'find', (q) => {
@@ -305,6 +312,18 @@ test('clawback: override already paid to a super agent → super agent owes it a
   assert.equal(toSuper[0].body, `Reward of AED 100 for Claire Aceberos was clawed back. ${REASON}`);
 });
 
+test('clawback: unpaid lead whose override was already paid to this agency → the agency owes the override', async (t) => {
+  const seen = stubClawback(t, {
+    found: leadDoc({ agencyPaymentStatus: 'pending', commissionStatus: 'pending', agencyOverrideAgency: AGENCY, agencyOverrideAmount: 50, agencyOverrideStatus: 'paid' }),
+  });
+  const res = await runClawback();
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(seen.userUpdate.map(([f, u]) => [String(f._id), u]), [[AGENCY, { $inc: { clawbackDue: 50 } }]]);
+  assert.equal(seen.clawback[0].grossRefunded, 0);
+  assert.equal(seen.clawback[0].overrideDebt, 50);
+  assert.equal(seen.creditNote.length, 0);
+});
+
 test('clawback: a step after the claim fails → 500 with the message (claim keeps it from running twice)', async (t) => {
   const seen = stubClawback(t, { found: leadDoc() });
   t.mock.method(Clawback, 'create', async () => { throw new Error('write failed'); });
@@ -313,6 +332,64 @@ test('clawback: a step after the claim fails → 500 with the message (claim kee
   assert.equal(res.statusCode, 500);
   assert.deepEqual(res.body, { message: 'write failed' });
   assert.equal(seen.claim.length, 1);
+});
+
+// ── The credit note ────────────────────────────────────────────────
+// Money has already moved when the credit note is written: a failure there must
+// not turn the clawback into a 500 (a retry would then get 409 and nobody would
+// be told). Notifications go out first; the note is retried on a taken number.
+
+const duplicateKey = () => Object.assign(new Error('E11000 duplicate key error collection: creditnotes index: noteNumber_1'), { code: 11000 });
+
+test('credit note: a taken number (E11000) → retried with the next number, clawback 200', async (t) => {
+  const seen = stubClawback(t, { found: leadDoc() });
+  const tried = [];
+  t.mock.method(CreditNote, 'create', async (doc) => {
+    tried.push(doc.noteNumber);
+    if (tried.length === 1) throw duplicateKey();
+    seen.creditNote.push(doc);
+    return doc;
+  });
+  const res = await runClawback();
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.deepEqual(tried, ['CN-2026-0005', 'CN-2026-0006']);
+  assert.equal(seen.creditNote.length, 1);
+  assert.equal(seen.creditNote[0].amount, 600);
+});
+
+test('credit note: numbered after the highest number of this year when notes were deleted', async (t) => {
+  const seen = stubClawback(t, { found: leadDoc(), lastNote: 'CN-2026-0009' });
+  const res = await runClawback();
+  assert.equal(res.statusCode, 200);
+  assert.equal(seen.creditNote[0].noteNumber, 'CN-2026-0010');
+  assert.ok(seen.lastNoteQuery.noteNumber, 'looks up the highest CN-2026- number');
+});
+
+test('credit note: keeps failing → clawback still 200, everyone notified, error logged with lead and amount', async (t) => {
+  const seen = stubClawback(t, { found: leadDoc() });
+  const create = t.mock.method(CreditNote, 'create', async () => { throw duplicateKey(); });
+  const logged = [];
+  t.mock.method(console, 'error', (...args) => { logged.push(args.map(String).join(' ')); });
+  const res = await runClawback();
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(res.body.clawback.grossRefunded, 600);
+  assert.equal(create.mock.callCount(), 5, 'up to 5 tries');
+  assert.equal(noteTo(seen, AGENT).length, 1);
+  assert.equal(noteTo(seen, AGENCY).length, 1);
+  assert.equal(noteTo(seen, ADMIN).length, 1);
+  assert.ok(logged.some((l) => l.includes(LEAD_ID) && l.includes('600')), logged.join('\n'));
+});
+
+test('credit note: any other error → not retried, clawback still 200 and logged', async (t) => {
+  const seen = stubClawback(t, { found: leadDoc() });
+  const create = t.mock.method(CreditNote, 'create', async () => { throw new Error('validation failed'); });
+  const logged = [];
+  t.mock.method(console, 'error', (...args) => { logged.push(args.map(String).join(' ')); });
+  const res = await runClawback();
+  assert.equal(res.statusCode, 200);
+  assert.equal(create.mock.callCount(), 1);
+  assert.equal(noteTo(seen, AGENT).length, 1);
+  assert.ok(logged.some((l) => l.includes(LEAD_ID)));
 });
 
 // ── The lock ───────────────────────────────────────────────────────
@@ -387,6 +464,53 @@ test('lock: setAgentCommission on a clawed-back lead → 400', async (t) => {
   assert.deepEqual(res.body, LOCKED);
   assert.equal(save.mock.callCount(), 0);
 });
+
+test('lock: adminDeleteLead refuses a clawed-back lead, also one that was never paid', async (t) => {
+  for (const extra of [{}, { agencyPaymentStatus: 'cancelled' }]) {
+    const lead = clawedLead(extra);
+    stubLeadWrites(t, lead);
+    const logged = t.mock.method(LeadDeletionLog, 'create', async (d) => d);
+    const deleted = t.mock.method(Lead.prototype, 'deleteOne', async () => ({ deletedCount: 1 }));
+    const res = fakeRes();
+    await leadCtrl.adminDeleteLead({ user: ADMIN_USER, params: { id: LEAD_ID } }, res);
+    assert.equal(res.statusCode, 400, JSON.stringify(extra));
+    assert.deepEqual(res.body, LOCKED);
+    assert.equal(deleted.mock.callCount(), 0);
+    assert.equal(logged.mock.callCount(), 0);
+  }
+});
+
+// Every milestone handler (hand-written and makeMilestoneHandler-made) is locked:
+// no save, no "completed" notification to the agent.
+const MILESTONE_HANDLERS = [
+  'updateCpv', 'updateActivate', 'updateSpend', 'updatePdcChq',
+  'updateFreshAccountOpen', 'updateFreshStl', 'updateBuyoutAccountOpen', 'updateBuyoutLlReceived',
+  'updateBuyoutMcSubmitted', 'updateBuyoutClReceived', 'updateBuyoutStl', 'updateSmeAccountOpen',
+  'updateSmeBuyoutAccountOpen', 'updateSmeBuyoutLl', 'updateSmeBuyoutMc', 'updateSmeBuyoutCl',
+  'updatePosPdc', 'updatePosDda',
+  // makeMilestoneHandler
+  'updatePosLoanAccountOpen', 'updateCarLoanRegistration', 'updateMortgageNewDocs', 'updateMortgageNewEvaluation',
+  'updateMortgageNewRegistration', 'updateMortgageBuyoutDocs', 'updateMortgageBuyoutEvaluation', 'updateMortgageBuyoutLl',
+  'updateMortgageBuyoutMc', 'updateMortgageBuyoutCl', 'updateMortgageBuyoutRegistration', 'updateBusinessAccountOpen',
+  'updateBusinessAccountFundCredited', 'updateCurrentAccountOpen', 'updateCurrentAccountSalaryCredited',
+  'updateSavingsAccountOpen', 'updateSavingsFundCredited',
+];
+
+for (const name of MILESTONE_HANDLERS) {
+  test(`lock: ${name} on a clawed-back lead → 400, nothing saved, nobody notified`, async (t) => {
+    assert.equal(typeof leadCtrl[name], 'function', name);
+    const save = stubLeadWrites(t, clawedLead());
+    const notes = t.mock.method(Notification, 'insertMany', async (docs) => docs);
+    for (const user of [AGENCY_USER, ADMIN_USER, { _id: 'bbbbbbbbbbbbbbbbbbbbbbbb', role: 'employee', employeeType: 'coordinator', agency: AGENCY }]) {
+      const res = fakeRes();
+      await leadCtrl[name]({ user, params: { id: LEAD_ID }, body: { note: 'done' } }, res);
+      assert.equal(res.statusCode, 400, `${name} as ${user.role}`);
+      assert.deepEqual(res.body, LOCKED);
+    }
+    assert.equal(save.mock.callCount(), 0);
+    assert.equal(notes.mock.callCount(), 0);
+  });
+}
 
 test('lock: recalcOnStatusChange leaves a clawed-back lead as it is', async () => {
   const lead = clawedLead({ status: 'rejected' });

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { ON_DEVICE_ACR, WEB_ACR, onDeviceStateOf, appClientStateOf, acrValuesFor, clientFor } = require('../utils/uaepassChannel');
+const { ON_DEVICE_ACR, WEB_ACR, PRODUCTION_HOST, STAGING_HOST, onDeviceStateOf, appClientStateOf, acrValuesFor, clientFor } = require('../utils/uaepassChannel');
 
 const CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
 const APP = { ctx: 'uaepass', app_redirect: 'mysilah://uaepass?flow=abc', code_challenge: CHALLENGE };
@@ -14,7 +14,7 @@ const WEB_ENV = {
   UAEPASS_REDIRECT_URI: 'https://api.example/api/auth/uaepass/callback',
 };
 const MOBILE_ENV = { ...WEB_ENV, UAEPASS_MOBILE_CLIENT_ID: 'mob_id', UAEPASS_MOBILE_CLIENT_SECRET: 'mob_secret' };
-const WEB_CLIENT = { clientId: 'web_id', clientSecret: 'web_secret', redirectUri: WEB_ENV.UAEPASS_REDIRECT_URI };
+const WEB_CLIENT = { clientId: 'web_id', clientSecret: 'web_secret', redirectUri: WEB_ENV.UAEPASS_REDIRECT_URI, baseUrl: PRODUCTION_HOST };
 
 test('acr values are the ones UAE PASS documents', () => {
   assert.strictEqual(ON_DEVICE_ACR, 'urn:digitalid:authentication:flow:mobileondevice');
@@ -59,11 +59,13 @@ test('clientFor: an app flow started with the mobile client keeps it', () => {
     clientId: 'mob_id',
     clientSecret: 'mob_secret',
     redirectUri: WEB_ENV.UAEPASS_REDIRECT_URI,
+    baseUrl: PRODUCTION_HOST,
   });
   assert.deepStrictEqual(clientFor(APP_MOBILE, { ...MOBILE_ENV, UAEPASS_MOBILE_REDIRECT_URI: 'https://api.example/m' }), {
     clientId: 'mob_id',
     clientSecret: 'mob_secret',
     redirectUri: 'https://api.example/m',
+    baseUrl: PRODUCTION_HOST,
   });
 });
 
@@ -85,5 +87,23 @@ test('clientFor: same defaults as before when nothing is configured', () => {
     clientId: 'sandbox_stage',
     clientSecret: 'sandbox_stage',
     redirectUri: 'http://localhost:8000/api/auth/uaepass/callback',
+    baseUrl: PRODUCTION_HOST,
   });
+});
+
+test('UAE PASS hosts are the documented production and staging ones', () => {
+  assert.strictEqual(PRODUCTION_HOST, 'https://id.uaepass.ae/idshub');
+  assert.strictEqual(STAGING_HOST, 'https://stg-id.uaepass.ae/idshub');
+});
+
+test('clientFor: UAEPASS_MOBILE_ENV=staging puts the mobile client (only) on the UAE PASS staging host', () => {
+  const STAGING_ENV = { ...MOBILE_ENV, UAEPASS_MOBILE_ENV: 'staging' };
+  assert.strictEqual(clientFor(APP_MOBILE, STAGING_ENV).baseUrl, STAGING_HOST);
+  // The website stays live on production.
+  assert.deepStrictEqual(clientFor(WEB, STAGING_ENV), WEB_CLIENT);
+  // An app flow on the website client (no mobile client in its state) stays on production too.
+  assert.deepStrictEqual(clientFor(APP, STAGING_ENV), WEB_CLIENT);
+  // Anything but 'staging' is production.
+  assert.strictEqual(clientFor(APP_MOBILE, { ...MOBILE_ENV, UAEPASS_MOBILE_ENV: 'production' }).baseUrl, PRODUCTION_HOST);
+  assert.strictEqual(clientFor(APP_MOBILE, { ...MOBILE_ENV, UAEPASS_MOBILE_ENV: 'stg' }).baseUrl, PRODUCTION_HOST);
 });

@@ -8,6 +8,12 @@
 
 const { isAllowedAppRedirect, isValidChallenge } = require('./appRedirect');
 
+// UAE PASS hosts. The website client is on production. The mobile client is on the host UAEPASS_MOBILE_ENV names:
+// 'staging' while UAE PASS assesses the app with its staging (test) credentials, production (the default) after go-live.
+// Staging credentials only work on the staging host, production ones only on production.
+const PRODUCTION_HOST = 'https://id.uaepass.ae/idshub';
+const STAGING_HOST = 'https://stg-id.uaepass.ae/idshub';
+
 const ON_DEVICE_ACR = 'urn:digitalid:authentication:flow:mobileondevice';
 const WEB_ACR = 'urn:safelayer:tws:policies:authentication:level:low';
 
@@ -36,19 +42,22 @@ function acrValuesFor(payload, env = process.env) {
   return startedOnMobileClient(payload) || env.UAEPASS_ON_DEVICE === '1' ? ON_DEVICE_ACR : WEB_ACR;
 }
 
-// The client (and its registered redirect URI) for the authorize URL and the token call of one flow.
+// The client of one flow: its credentials, its registered redirect URI and the UAE PASS host (authorize, token and
+// userinfo) those credentials belong to.
 function clientFor(payload, env = process.env) {
   const web = {
     clientId: env.UAEPASS_CLIENT_ID || 'sandbox_stage',
     clientSecret: env.UAEPASS_CLIENT_SECRET || 'sandbox_stage',
     redirectUri: env.UAEPASS_REDIRECT_URI || 'http://localhost:8000/api/auth/uaepass/callback',
+    baseUrl: PRODUCTION_HOST,
   };
   if (!startedOnMobileClient(payload) || !hasMobileClient(env)) return web;
   return {
     clientId: env.UAEPASS_MOBILE_CLIENT_ID,
     clientSecret: env.UAEPASS_MOBILE_CLIENT_SECRET,
     redirectUri: env.UAEPASS_MOBILE_REDIRECT_URI || web.redirectUri,
+    baseUrl: env.UAEPASS_MOBILE_ENV === 'staging' ? STAGING_HOST : PRODUCTION_HOST,
   };
 }
 
-module.exports = { ON_DEVICE_ACR, WEB_ACR, onDeviceStateOf, appClientStateOf, acrValuesFor, clientFor };
+module.exports = { ON_DEVICE_ACR, WEB_ACR, PRODUCTION_HOST, STAGING_HOST, onDeviceStateOf, appClientStateOf, acrValuesFor, clientFor };

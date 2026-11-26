@@ -477,6 +477,19 @@ exports._clearLeaderboardCache = () => { leaderboardCache = null; };
 /**
  * GET /api/leads/agency  (agency)
  */
+// What the agency owner needs to offer the Clawback action on a lead (Lead Detail and the
+// Lead Queue list). Only the agency's own refund — never the agent's amount (D17).
+// `lead.cardProduct` must be populated with clawbackDays / clawbackMonths.
+const clawbackInfo = (lead, agencyId, now) => {
+  const win = clawbackWindow(lead, lead.cardProduct, now);
+  return {
+    allowed: win.allowed,
+    until: win.until ? win.until.toISOString() : null,
+    refund: planClawback(lead, { clawingAgencyId: agencyId }).agency.refund,
+    paidByAgency: ['agency_paid', 'received'].includes(lead.agencyPaymentStatus),
+  };
+};
+
 exports.listForAgency = async (req, res) => {
   try {
     const leads = await Lead.find({ agency: resolveAgencyId(req.user), status: { $ne: 'draft' } })
@@ -488,7 +501,7 @@ exports.listForAgency = async (req, res) => {
       .populate('assignedSalesEmployee', 'name email employeeType')
       .populate('employeeStatus', 'label color')
       .populate('consentStatus', 'label color')
-      .populate('cardProduct', 'name cardType commissionBrackets')
+      .populate('cardProduct', 'name cardType commissionBrackets clawbackDays clawbackMonths')
       .populate('loanProduct', 'name loanCategory commissionBrackets')
       .populate('accountProduct', 'name accountCategory commissionBrackets')
       .populate('consentStatusHistory.consentStatus', 'label color')
@@ -513,6 +526,12 @@ exports.listForAgency = async (req, res) => {
         return out;
       });
       return res.json(redacted);
+    }
+
+    if (req.user.role === 'agency') {
+      // The owner's Lead Queue offers Clawback on the rows where it is allowed (same info as getOne).
+      const now = new Date();
+      return res.json(leads.map((l) => ({ ...l.toObject(), clawback: clawbackInfo(l, req.user._id, now) })));
     }
 
     res.json(leads);
@@ -2782,13 +2801,7 @@ exports.getOne = async (req, res) => {
     if (req.user.role === 'agency') {
       // What the app needs to show the Clawback action. Only the agency's own
       // refund — never the agent's amount (D17).
-      const win = clawbackWindow(lead, lead.cardProduct, new Date());
-      out.clawback = {
-        allowed: win.allowed,
-        until: win.until ? win.until.toISOString() : null,
-        refund: planClawback(lead, { clawingAgencyId: req.user._id }).agency.refund,
-        paidByAgency: ['agency_paid', 'received'].includes(lead.agencyPaymentStatus),
-      };
+      out.clawback = clawbackInfo(lead, req.user._id, new Date());
     }
     res.json(out);
   } catch (err) {

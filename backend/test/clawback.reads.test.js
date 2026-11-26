@@ -188,3 +188,40 @@ test('getOne: Coordinator / CPV / Sales get no clawback deductions; Account Acce
   assert.equal(res.body.holdClawbackDeducted, 150);
   assert.equal(res.body.agencyOverrideClawbackDeducted, 20);
 });
+
+// Lead Queue Clawback action (2026-11-26): the owner's list carries the same `clawback` info as getOne.
+const OWNER = 'cccccccccccccccccccccccc';
+const asDoc = (o) => ({ ...o, toObject: () => ({ ...o }) });
+const daysAgo = (n) => new Date(Date.now() - n * 86400000);
+
+test('Owner lead list: each row carries clawback info; only an open credit card window is allowed', async (t) => {
+  const calls = [];
+  const card = asDoc({
+    _id: 'l1', productType: 'credit_card', status: 'disbursed', agent: 'a1', commission: 400, grossCommission: 600,
+    commissionStatus: 'paid', agencyPaymentStatus: 'agency_paid', cardProduct: { _id: 'c1', clawbackDays: 90 },
+    statusHistory: [{ status: 'approved', changedAt: daysAgo(10) }],
+  });
+  const expired = asDoc({ ...card, _id: 'l2', cardProduct: { _id: 'c2', clawbackDays: 30 }, statusHistory: [{ status: 'approved', changedAt: daysAgo(40) }] });
+  const loan = asDoc({ ...card, _id: 'l3', productType: 'loan', cardProduct: null });
+  t.mock.method(Lead, 'find', () => chainOf([card, expired, loan], calls));
+  const res = fakeRes();
+  await leadCtrl.listForAgency({ user: { _id: OWNER, role: 'agency' } }, res);
+  assert.equal(res.statusCode, 200);
+  const [a, b, c] = res.body;
+  assert.equal(a.clawback.allowed, true);
+  assert.equal(a.clawback.refund, 600);
+  assert.equal(a.clawback.paidByAgency, true);
+  assert.ok(a.clawback.until);
+  assert.equal(b.clawback.allowed, false);
+  assert.equal(c.clawback.allowed, false);
+  const cardPop = calls.find((x) => x[0] === 'populate' && x[1] === 'cardProduct');
+  assert.match(cardPop[2], /clawbackDays/);
+  assert.match(cardPop[2], /clawbackMonths/);
+});
+
+test('Coordinator lead list: no clawback info', async (t) => {
+  t.mock.method(Lead, 'find', () => chainOf([moneyLead()]));
+  const res = fakeRes();
+  await leadCtrl.listForAgency({ user: { _id: 'bbbbbbbbbbbbbbbbbbbbbbbb', role: 'employee', employeeType: 'coordinator', agency: AGENCY } }, res);
+  assert.equal(res.body[0].clawback, undefined);
+});

@@ -19,8 +19,6 @@ const {
 } = require('../utils/appRedirect');
 const { sanitize, safeUser } = require('./auth.controller');
 
-const IS_STAGING   = process.env.UAEPASS_ENV !== 'production';
-const BASE_URL     = IS_STAGING ? 'https://id.uaepass.ae/idshub' : 'https://id.uaepass.ae/idshub';
 const FRONTEND_URL = process.env.CLIENT_URL             || 'http://localhost:5173';
 
 const EXCHANGE_TTL_MS  = 120 * 1000;
@@ -28,8 +26,9 @@ const EXCHANGE_EXPIRED = 'Sign-in link expired, please try again';
 
 // `payload` is what `state` signs: it picks the client (website or mobile) and the login (web, or the UAE PASS
 // app on the same phone for the app's ?on_device=1), utils/uaepassChannel.js. The callback uses the same client.
+// The UAE PASS host comes with the client too: the mobile client can be on staging while the website is live.
 const buildAuthUrl = (state, payload) => {
-  const { clientId, redirectUri } = clientFor(payload);
+  const { clientId, redirectUri, baseUrl } = clientFor(payload);
   const params = new URLSearchParams({
     response_type: 'code',
     client_id: clientId,
@@ -38,7 +37,7 @@ const buildAuthUrl = (state, payload) => {
     state,
     acr_values: acrValuesFor(payload),
   });
-  return `${BASE_URL}/authorize?${params.toString()}`;
+  return `${baseUrl}/authorize?${params.toString()}`;
 };
 
 // Only CLIENT_URL's origin (or one listed in UAEPASS_WEB_ORIGINS) may receive the token.
@@ -267,7 +266,7 @@ exports.callback = async (req, res) => {
 
   try {
     // Exchange authorization code for access token, with the client the authorize URL used.
-    const { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, redirectUri: REDIRECT_URI } = clientFor(statePayload);
+    const { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, redirectUri: REDIRECT_URI, baseUrl: BASE_URL } = clientFor(statePayload);
     const credentials = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64');
     console.log('[UAE Pass] token exchange request:', JSON.stringify({
       url: `${BASE_URL}/token`,

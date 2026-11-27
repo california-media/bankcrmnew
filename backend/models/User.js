@@ -59,6 +59,10 @@ const userSchema = new mongoose.Schema(
     clawbackAcceptedAt: { type: Date, default: null },
     clawbackAcceptedVersion: { type: String, default: null },
     deactivatedAt: { type: Date, default: null },
+    // Agent self-deleted the account (DELETE /auth/account). The record and email stay as they were; the flag
+    // blocks sign-in (password and UAE PASS), password reset and any new sign-up with this email, for good.
+    isDeleted: { type: Boolean, default: false },
+    deletedAt: { type: Date, default: null },
 
     // Agent bank details for payouts
     bankDetails: {

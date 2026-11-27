@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const { canSignIn } = require('../utils/superAgent');
 
 const protect = async (req, res, next) => {
   try {
@@ -9,7 +10,7 @@ const protect = async (req, res, next) => {
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
     const user = await User.findById(decoded.id).select('-password');
-    if (!user || !user.isActive) return res.status(401).json({ message: 'Not authorized' });
+    if (!canSignIn(user)) return res.status(401).json({ message: 'Not authorized' });
 
     req.user = user;
     next();
@@ -27,7 +28,7 @@ const optionalAuth = async (req, res, next) => {
     if (token) {
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
       const user = await User.findById(decoded.id).select('-password');
-      if (user && user.isActive) req.user = user;
+      if (canSignIn(user)) req.user = user;
     }
   } catch (err) { /* invalid or expired token: treat as anonymous */ }
   next();

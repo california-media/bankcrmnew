@@ -3,7 +3,7 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const PhoneOtp = require('../models/PhoneOtp');
 const { signAuthToken, generateReferralCode } = require('../utils/token');
-const { generateSuperAgentCode, generateUniqueReferralCode, inactiveMessage, releaseSubAgents } = require('../utils/superAgent');
+const { canSignIn, generateSuperAgentCode, generateUniqueReferralCode, inactiveMessage, releaseSubAgents, takenEmailMessage } = require('../utils/superAgent');
 const { sendPasswordResetEmail, sendEmailVerification } = require('../utils/email');
 const coins = require('../services/coins.service');
 const { resolveUaepassFields, resolveVerifiedUaepass } = require('../utils/uaepassPrefill');
@@ -102,7 +102,7 @@ exports.registerAgent = async (req, res) => {
     }
 
     const exists = await User.findOne({ email: email.toLowerCase() });
-    if (exists) return res.status(409).json({ message: 'Email already registered' });
+    if (exists) return res.status(409).json({ message: takenEmailMessage(exists) });
 
     if (emiratesId) {
       const idExists = await User.findOne({ emiratesId });
@@ -271,7 +271,7 @@ exports.registerAgency = async (req, res) => {
     }
 
     const exists = await User.findOne({ email: email.toLowerCase() });
-    if (exists) return res.status(409).json({ message: 'Email already registered' });
+    if (exists) return res.status(409).json({ message: takenEmailMessage(exists) });
 
     if (emiratesId) {
       const idExists = await User.findOne({ emiratesId });
@@ -327,7 +327,7 @@ exports.login = async (req, res) => {
     const ok = await user.comparePassword(password);
     if (!ok) return res.status(401).json({ message: 'Incorrect email or password.' });
 
-    if (!user.isActive) return res.status(403).json({ message: inactiveMessage(user) });
+    if (!canSignIn(user)) return res.status(403).json({ message: inactiveMessage(user) });
 
     const token = signAuthToken(user);
     const full = await safeUser(user._id);
@@ -517,8 +517,8 @@ exports.forgotPassword = async (req, res) => {
     if (!email) return res.status(400).json({ message: 'Email is required' });
 
     const user = await User.findOne({ email: email.toLowerCase() });
-    // Always respond success to prevent email enumeration
-    if (!user) return res.json({ message: 'If that email exists, a reset link has been sent.' });
+    // Always respond success to prevent email enumeration. A deleted account gets no reset link.
+    if (!user || user.isDeleted) return res.json({ message: 'If that email exists, a reset link has been sent.' });
 
     const token = crypto.randomBytes(32).toString('hex');
     user.resetPasswordToken = token;
@@ -536,7 +536,8 @@ exports.forgotPassword = async (req, res) => {
 
 /**
  * DELETE /api/auth/account  (authenticated agent only)
- * Soft-deletes: deactivates account, preserves lead history.
+ * Soft-deletes: flags the account deleted and deactivates it. Nothing is removed and the email is kept, so
+ * the email can never sign in or sign up again (isDeleted). Lead history is preserved.
  * Requires password confirmation.
  */
 exports.deleteAccount = async (req, res) => {
@@ -551,11 +552,12 @@ exports.deleteAccount = async (req, res) => {
     const ok = await user.comparePassword(password);
     if (!ok) return res.status(401).json({ message: 'Incorrect password' });
 
+    const now = new Date();
     user.isActive = false;
-    user.deactivatedAt = new Date();
-    user.deletedAt = new Date();
+    user.isDeleted = true;
+    user.deactivatedAt = now;
+    user.deletedAt = now;
     if (user.isSuperAgent) await releaseSubAgents(user._id);
-    user.email = `deleted_${Date.now()}_${user.email}`;
     await user.save();
 
     res.json({ message: 'Account deleted successfully' });

@@ -3,7 +3,7 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const UaepassExchange = require('../models/UaepassExchange');
 const { signAuthToken, generateReferralCode } = require('../utils/token');
-const { inactiveMessage, DEACTIVATED_MESSAGE } = require('../utils/superAgent');
+const { canSignIn, inactiveMessage, DEACTIVATED_MESSAGE } = require('../utils/superAgent');
 const { sendPartnerWelcome } = require('../services/partnerWelcome.service');
 const coins = require('../services/coins.service');
 const { inviteStateOf, inviterFor } = require('../utils/uaepassInvite');
@@ -150,7 +150,7 @@ exports.exchange = async (req, res) => {
     }
     const user = await User.findById(decoded.id);
     if (!user) return res.status(400).json({ message: EXCHANGE_EXPIRED });
-    if (!user.isActive) return res.status(403).json({ message: inactiveMessage(user) });
+    if (!canSignIn(user)) return res.status(403).json({ message: inactiveMessage(user) });
     const full = await safeUser(user._id);
     if (!full) return res.status(400).json({ message: EXCHANGE_EXPIRED });
     res.json({ token: entry.token, user: sanitize(full) });
@@ -380,9 +380,11 @@ exports.callback = async (req, res) => {
     if (!agent && emiratesId) agent = await User.findOne({ emiratesId });
 
     if (agent) {
-      // Deactivated / not-yet-approved accounts must not get in via UAE Pass either.
-      if (!agent.isActive) {
-        const code = inactiveMessage(agent) === DEACTIVATED_MESSAGE ? 'account_deactivated' : 'account_not_active';
+      // Deleted / deactivated / not-yet-approved accounts must not get in via UAE Pass either.
+      if (!canSignIn(agent)) {
+        const code = agent.isDeleted
+          ? 'account_deleted'
+          : inactiveMessage(agent) === DEACTIVATED_MESSAGE ? 'account_deactivated' : 'account_not_active';
         return finish(statePayload, `${errorOrigin}/${errorReturnPage}?uaepass_error=${code}`, { uaepass_error: code });
       }
       const updates = {};

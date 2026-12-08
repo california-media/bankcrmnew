@@ -9,6 +9,7 @@ const coins = require('../services/coins.service');
 const { inviteStateOf, inviterFor } = require('../utils/uaepassInvite');
 const { accountStateOf, signupPrefill } = require('../utils/uaepassSignup');
 const { onDeviceStateOf, appClientStateOf, acrValuesFor, clientFor } = require('../utils/uaepassChannel');
+const { findLinkedAccount } = require('../utils/uaepassAccount');
 const {
   isAllowedAppRedirect,
   safeWebOrigin,
@@ -187,7 +188,7 @@ exports.unlink = async (req, res) => {
  * Handles redirect from UAE Pass.
  * Detects login vs manual-link flow via the signed state payload.
  *
- * Auto-link priority (login flow): uaepassSub → email → emiratesId
+ * Auto-link priority (login flow): stored UUID → uaepassSub → emiratesId → email (utils/uaepassAccount.js)
  */
 exports.callback = async (req, res) => {
   const { code, state, error, error_description } = req.query;
@@ -234,7 +235,8 @@ exports.callback = async (req, res) => {
     : { origin: FRONTEND_URL, returnPage: 'register', payload: null };
 
   if (error) {
-    console.log('[UAE Pass callback] error:', error, '| error_description:', error_description, '| all params:', JSON.stringify(req.query));
+    // Only the error code: UAE PASS API data is not logged (UAE PASS assessment checklist).
+    console.log('[UAE Pass callback] error:', error);
     let frontendError = error;
     if (error === 'cancelledOnApp') {
       const desc = (error_description || '').toLowerCase();
@@ -268,13 +270,6 @@ exports.callback = async (req, res) => {
     // Exchange authorization code for access token, with the client the authorize URL used.
     const { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, redirectUri: REDIRECT_URI, baseUrl: BASE_URL } = clientFor(statePayload);
     const credentials = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64');
-    console.log('[UAE Pass] token exchange request:', JSON.stringify({
-      url: `${BASE_URL}/token`,
-      redirect_uri: REDIRECT_URI,
-      client_id: CLIENT_ID,
-      code_length: code?.length,
-    }));
-    const tokenExchangeStart = Date.now();
     // Old x-www-form-urlencoded version (kept for quick revert if multipart doesn't work):
     // const tokenRes = await fetch(`${BASE_URL}/token`, {
     //   method: 'POST',
@@ -299,19 +294,12 @@ exports.callback = async (req, res) => {
       },
       body: tokenForm,
     });
-    console.log('[UAE Pass] token exchange Content-Type header:', tokenReq.headers.get('content-type'));
     const tokenRes = await fetch(tokenReq);
-    console.log('[UAE Pass] token exchange response:', JSON.stringify({
-      status: tokenRes.status,
-      statusText: tokenRes.statusText,
-      ok: tokenRes.ok,
-      elapsed_ms: Date.now() - tokenExchangeStart,
-      headers: Object.fromEntries(tokenRes.headers.entries()),
-    }));
 
     if (!tokenRes.ok) {
-      const err = await tokenRes.text();
-      console.error('[UAE Pass] token exchange failed — status:', tokenRes.status, '| body:', err);
+      // The status and UAE PASS's error code only, never the response itself.
+      const errCode = await tokenRes.json().then((b) => b && b.error, () => null);
+      console.error('[UAE Pass] token exchange failed — status:', tokenRes.status, '| error:', errCode || 'unknown');
       return finish(
         statePayload,
         isLinkAction ? `${frontendUrl}/settings?uaepass=error` : `${frontendUrl}/register?uaepass_error=token_failed`,
@@ -374,10 +362,9 @@ exports.callback = async (req, res) => {
     }
 
     // ── LOGIN FLOW (scenarios 1.1.1, 1.2.1, 1.3.1) ───────────────────────────
-    // Auto-link priority: uaepassSub → email → emiratesId (scenarios 1.1.1, 1.1.3)
-    let agent = await User.findOne({ uaepassSub: sub });
-    if (!agent && email)      agent = await User.findOne({ email: email.toLowerCase() });
-    if (!agent && emiratesId) agent = await User.findOne({ emiratesId });
+    // Auto-link priority: stored UUID → UAE PASS sub → Emirates ID → email (scenarios 1.1.1, 1.1.3;
+    // UAE PASS assessment checklist, Account Linking Scenarios).
+    let agent = await findLinkedAccount(User, { uuid, sub, emiratesId, email });
 
     if (agent) {
       // Deleted / deactivated / not-yet-approved accounts must not get in via UAE Pass either.

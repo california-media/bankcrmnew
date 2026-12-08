@@ -82,7 +82,6 @@ function Register() {
           name:            payload.name       || '',
           phone:           payload.phone      || '',
           emiratesId:      payload.emiratesId || '',
-          _uaepassSub:     payload.sub        || '',
           _uaepassPrefill: prefill,
         });
       } catch { /* ignore */ }
@@ -106,7 +105,8 @@ function Register() {
       superAgentCode: values.superAgentCode?.trim() || undefined,
       phoneVerifyToken,
     };
-    if (values._uaepassSub) payload.uaepassSub = values._uaepassSub;
+    // The signed UAE PASS prefill token: the server takes the UAE PASS id and UUID from it (never a raw id).
+    if (values._uaepassPrefill) payload.uaepassPrefill = values._uaepassPrefill;
     dispatch(registerAgent(payload));
   };
 
@@ -224,7 +224,6 @@ function Register() {
         {isPrefilled  && <Alert type="success" message="UAE Pass verified — complete your registration below" style={{ marginBottom:12, borderRadius:10 }} showIcon />}
 
         <Form form={form} layout="vertical" onFinish={onFinish} requiredMark={false}>
-          <Form.Item name="_uaepassSub"     hidden><Input /></Form.Item>
           <Form.Item name="_uaepassPrefill" hidden><Input /></Form.Item>
 
           <Form.Item name="name"  rules={[{ required:true, message:'Name required' }]}            style={itemStyle}>

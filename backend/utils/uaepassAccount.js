@@ -19,4 +19,11 @@ async function findLinkedAccount(User, { uuid, sub, emiratesId, email }) {
   return null;
 }
 
-module.exports = { findLinkedAccount };
+// Sign-up from a UAE PASS prefill: is this UAE PASS (its sub or its UUID) already on an account?
+async function uaepassTaken(User, { uaepassSub, uaepassUuid }) {
+  if (uaepassSub && (await User.findOne({ uaepassSub }))) return true;
+  if (uaepassUuid && (await User.findOne({ uaepassUuid }))) return true;
+  return false;
+}
+
+module.exports = { findLinkedAccount, uaepassTaken };

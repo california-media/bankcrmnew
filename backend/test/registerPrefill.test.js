@@ -11,6 +11,15 @@ test('valid prefill gives sub and emiratesId from token', () => {
   const t = sign({ sub: 'S1', emiratesId: '784-1', _uaepass: true });
   assert.deepStrictEqual(resolveUaepassFields({ uaepassPrefill: t }, SECRET), { uaepassSub: 'S1', emiratesId: '784-1' });
 });
+// UAE PASS assessment checklist: "UUID attribute is stored" (2026-12-08).
+test('valid prefill gives the UAE PASS UUID too, when the token carries one', () => {
+  const t = sign({ sub: 'S1', uuid: 'U1', emiratesId: '784-1', _uaepass: true });
+  assert.deepStrictEqual(resolveUaepassFields({ uaepassPrefill: t }, SECRET), { uaepassSub: 'S1', uaepassUuid: 'U1', emiratesId: '784-1' });
+});
+test('a raw uaepassUuid in the body is never used', () => {
+  const t = sign({ sub: 'S1', _uaepass: true });
+  assert.strictEqual(resolveUaepassFields({ uaepassPrefill: t, uaepassUuid: 'RAW' }, SECRET).uaepassUuid, undefined);
+});
 test('verified token emiratesId wins over a typed body value', () => {
   const t = sign({ sub: 'S1', emiratesId: '784-1', _uaepass: true });
   assert.strictEqual(resolveUaepassFields({ uaepassPrefill: t, emiratesId: '784-2' }, SECRET).emiratesId, '784-1');
@@ -34,8 +43,9 @@ test('token without _uaepass errors', () => {
   const t = sign({ sub: 'S1' });
   assert.deepStrictEqual(resolveUaepassFields({ uaepassPrefill: t }, SECRET), { error: MSG });
 });
-test('no prefill passes raw body through', () => {
-  assert.deepStrictEqual(resolveUaepassFields({ uaepassSub: 'RAW', emiratesId: 'E' }, SECRET), { uaepassSub: 'RAW', emiratesId: 'E' });
+// 2026-12-08: a UAE PASS id is only ever taken from the verified prefill token (the website used to send it raw).
+test('no prefill: a raw uaepassSub is ignored, the typed emiratesId passes', () => {
+  assert.deepStrictEqual(resolveUaepassFields({ uaepassSub: 'RAW', uaepassUuid: 'RAW', emiratesId: 'E' }, SECRET), { emiratesId: 'E' });
 });
 
 const { resolveVerifiedUaepass } = require('../utils/uaepassPrefill');

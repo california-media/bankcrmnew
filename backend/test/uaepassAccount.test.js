@@ -2,7 +2,7 @@
 // attributes (Emirates ID, then email) to link an existing account automatically.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { findLinkedAccount } = require('../utils/uaepassAccount');
+const { findLinkedAccount, uaepassTaken } = require('../utils/uaepassAccount');
 
 function fakeUsers(users) {
   const calls = [];
@@ -43,4 +43,18 @@ test('no match: null; missing attributes are never searched for', async () => {
   const User = fakeUsers([{ id: 'empty', uaepassUuid: null, emiratesId: null, email: null }]);
   assert.equal(await findLinkedAccount(User, { uuid: null, sub: 'sub-9', emiratesId: null, email: null }), null);
   assert.deepEqual(User.calls, [{ uaepassSub: 'sub-9' }]);
+});
+
+// Sign-up from a UAE PASS prefill: refused when that UAE PASS (sub or UUID) is already on another account.
+test('uaepassTaken: true when the sub or the UUID is already on an account', async () => {
+  const User = fakeUsers([{ id: 'a', uaepassSub: 'sub-1' }, { id: 'b', uaepassUuid: 'uuid-2' }]);
+  assert.equal(await uaepassTaken(User, { uaepassSub: 'sub-1' }), true);
+  assert.equal(await uaepassTaken(User, { uaepassSub: 'sub-9', uaepassUuid: 'uuid-2' }), true);
+  assert.equal(await uaepassTaken(User, { uaepassSub: 'sub-9', uaepassUuid: 'uuid-9' }), false);
+});
+
+test('uaepassTaken: nothing to check without a UAE PASS id', async () => {
+  const User = fakeUsers([{ id: 'a', uaepassSub: null }]);
+  assert.equal(await uaepassTaken(User, {}), false);
+  assert.deepEqual(User.calls, []);
 });

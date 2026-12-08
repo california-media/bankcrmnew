@@ -388,7 +388,7 @@ exports.callback = async (req, res) => {
     }
 
     // New user — no email from UAE Pass (or a Super Referral Partner sign-up) → prefill register form
-    const prefillClaims = signupPrefill(statePayload, { name, phone, emiratesId, nationality, sub, email });
+    const prefillClaims = signupPrefill(statePayload, { name, phone, emiratesId, nationality, sub, uuid, email });
     if (prefillClaims) {
       const prefill = jwt.sign(prefillClaims, process.env.JWT_SECRET, { expiresIn: '30m' });
       return await finishWithExchange(statePayload, { prefill }, `${frontendUrl}/register?uaepass_prefill=${prefill}`);

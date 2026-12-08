@@ -21,6 +21,11 @@ test('signupPrefill: an agent sign-up without an email gets the register prefill
   assert.deepEqual(signupPrefill({}, { ...PROFILE, email: null }), { ...PROFILE, _uaepass: true });
 });
 
+test('signupPrefill: carries the UAE PASS UUID when UAE PASS gave one (saved at sign-up)', () => {
+  assert.equal(signupPrefill({}, { ...PROFILE, uuid: 'U1', email: null }).uuid, 'U1');
+  assert.equal('uuid' in signupPrefill({}, { ...PROFILE, uuid: null, email: null }), false);
+});
+
 test('signupPrefill: a super agent sign-up always gets a prefill, carrying the email when UAE PASS gave one', () => {
   const state = { account: 'super_agent' };
   assert.deepEqual(signupPrefill(state, { ...PROFILE, email: 'a@b.ae' }), {

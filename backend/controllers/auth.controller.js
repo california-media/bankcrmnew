@@ -7,6 +7,7 @@ const { canSignIn, generateSuperAgentCode, generateUniqueReferralCode, inactiveM
 const { sendPasswordResetEmail, sendEmailVerification } = require('../utils/email');
 const coins = require('../services/coins.service');
 const { resolveUaepassFields, resolveVerifiedUaepass } = require('../utils/uaepassPrefill');
+const { uaepassTaken } = require('../utils/uaepassAccount');
 const { sendWhatsAppOtp } = require('../services/whatsappOtp.service');
 const { sendPartnerWelcome } = require('../services/partnerWelcome.service');
 const { deleteFromS3, getFilename } = require('../middleware/upload.middleware');
@@ -81,7 +82,7 @@ exports.registerAgent = async (req, res) => {
     const { name, email, password, phone, referralCode, superAgentCode, phoneVerifyToken } = req.body;
     const resolved = resolveUaepassFields(req.body, process.env.JWT_SECRET);
     if (resolved.error) return res.status(400).json({ message: resolved.error });
-    const { emiratesId, uaepassSub } = resolved;
+    const { emiratesId, uaepassSub, uaepassUuid } = resolved;
     if (!email || !password || !name) {
       return res.status(400).json({ message: 'Name, email, and password are required' });
     }
@@ -107,6 +108,9 @@ exports.registerAgent = async (req, res) => {
     if (emiratesId) {
       const idExists = await User.findOne({ emiratesId });
       if (idExists) return res.status(409).json({ message: 'A user is already registered with this Emirates ID' });
+    }
+    if (await uaepassTaken(User, { uaepassSub, uaepassUuid })) {
+      return res.status(409).json({ message: 'This UAE Pass account is already linked to another account' });
     }
 
     let referredBy;
@@ -141,6 +145,7 @@ exports.registerAgent = async (req, res) => {
       emailVerifyExpires: new Date(Date.now() + 24 * 60 * 60 * 1000),
       ...(emiratesId   ? { emiratesId }   : {}),
       ...(uaepassSub   ? { uaepassSub }   : {}),
+      ...(uaepassUuid  ? { uaepassUuid }  : {}),
     });
 
     const verifyUrl = `${process.env.CLIENT_URL || 'http://localhost:5173'}/verify-email?token=${verifyToken}`;
@@ -252,7 +257,7 @@ exports.registerAgency = async (req, res) => {
     // UAE PASS id and Emirates ID.
     const resolved = resolveVerifiedUaepass(req.body, process.env.JWT_SECRET);
     if (resolved.error) return res.status(400).json({ message: resolved.error });
-    const { emiratesId, uaepassSub } = resolved;
+    const { emiratesId, uaepassSub, uaepassUuid } = resolved;
     if (!email || !password || (!isSuperAgent && !companyName)) {
       return res.status(400).json({ message: isSuperAgent ? 'Name, email, and password are required' : 'Company name, email, and password are required' });
     }
@@ -277,7 +282,7 @@ exports.registerAgency = async (req, res) => {
       const idExists = await User.findOne({ emiratesId });
       if (idExists) return res.status(409).json({ message: 'A user is already registered with this Emirates ID' });
     }
-    if (uaepassSub && (await User.findOne({ uaepassSub }))) {
+    if (await uaepassTaken(User, { uaepassSub, uaepassUuid })) {
       return res.status(409).json({ message: 'This UAE Pass account is already linked to another account' });
     }
 
@@ -295,6 +300,7 @@ exports.registerAgency = async (req, res) => {
       emiratesId: emiratesId || undefined,
       location: city,
       ...(uaepassSub ? { uaepassSub } : {}),
+      ...(uaepassUuid ? { uaepassUuid } : {}),
       role: isSuperAgent ? 'agent' : 'agency',
       ...(isSuperAgent
         ? { isSuperAgent: true, superAgentCode: await generateSuperAgentCode(), referralCode: await generateUniqueReferralCode() }

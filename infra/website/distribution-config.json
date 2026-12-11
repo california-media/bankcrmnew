@@ -1,0 +1,37 @@
+{
+  "CallerReference": "mysilah-website-2026-12-11",
+  "Comment": "mysilah.ae website (moved from Hostinger)",
+  "Enabled": true,
+  "PriceClass": "PriceClass_200",
+  "HttpVersion": "http2and3",
+  "IsIPV6Enabled": true,
+  "DefaultRootObject": "index.html",
+  "Aliases": { "Quantity": 0 },
+  "Origins": {
+    "Quantity": 1,
+    "Items": [{
+      "Id": "website-s3",
+      "DomainName": "mysilah-website-prod.s3.us-east-1.amazonaws.com",
+      "OriginAccessControlId": "E3EB2LWU3F3G6T",
+      "S3OriginConfig": { "OriginAccessIdentity": "" }
+    }]
+  },
+  "DefaultCacheBehavior": {
+    "TargetOriginId": "website-s3",
+    "ViewerProtocolPolicy": "redirect-to-https",
+    "AllowedMethods": { "Quantity": 2, "Items": ["GET", "HEAD"], "CachedMethods": { "Quantity": 2, "Items": ["GET", "HEAD"] } },
+    "Compress": true,
+    "CachePolicyId": "658327ea-f89d-4fab-a63d-7e88639e58f6",
+    "FunctionAssociations": {
+      "Quantity": 1,
+      "Items": [{ "EventType": "viewer-request", "FunctionARN": "arn:aws:cloudfront::167041753345:function/mysilah-website-rewrites" }]
+    }
+  },
+  "CustomErrorResponses": {
+    "Quantity": 2,
+    "Items": [
+      { "ErrorCode": 403, "ResponsePagePath": "/404.html", "ResponseCode": "404", "ErrorCachingMinTTL": 60 },
+      { "ErrorCode": 404, "ResponsePagePath": "/404.html", "ResponseCode": "404", "ErrorCachingMinTTL": 60 }
+    ]
+  }
+}

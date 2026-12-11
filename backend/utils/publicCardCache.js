@@ -12,14 +12,17 @@ exports.setCached = (key, data) => cache.set(key, { data, at: Date.now() });
 
 exports.clearPublicCardCache = () => cache.clear();
 
-// The website (Hostinger) keeps its own copy of the card, loan and account lists inside
-// its product pages. Tell it to re-fetch after product saves; waits 2s so a burst of saves sends one ping.
+// The website keeps the card, loan and account lists inside its product pages.
+// After product saves (2s later, so a burst of saves counts once): the AWS copy is
+// rebuilt (services/websitePages.service), and Hostinger is told to re-fetch while
+// it still serves the site. Drop the Hostinger ping once mysilah.ae points to AWS.
 const WEBSITE_REFRESH_URL = 'https://mysilah.ae/card-cache-refresh.php';
 let notifyTimer = null;
 
 exports.notifyWebsiteProductsChanged = () => {
   clearTimeout(notifyTimer);
   notifyTimer = setTimeout(() => {
+    require('../services/websitePages.service').rebuildSoon();
     fetch(WEBSITE_REFRESH_URL, { method: 'POST', signal: AbortSignal.timeout(15000) })
       .catch((err) => console.warn('[publicCardCache] website refresh ping failed:', err.message));
   }, 2000);

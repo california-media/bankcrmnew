@@ -118,4 +118,8 @@ app.use((err, req, res, _next) => {
 });
 
 const PORT = process.env.PORT || 5000;
-httpServer.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+httpServer.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`);
+  // Website product pages on AWS (off unless WEBSITE_BUCKET is set)
+  require('./services/websitePages.service').start();
+});

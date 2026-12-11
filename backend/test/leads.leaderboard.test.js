@@ -48,6 +48,7 @@ test('leaderboard: competition ranking, masked names, real name for me, Dubai mo
     status: 'disbursed',
     statusHistory: { $elemMatch: { status: 'disbursed', changedAt: { $gte: new Date('2026-10-31T20:00:00Z'), $lt: new Date('2026-11-30T20:00:00Z') } } },
     agent: { $ne: null },
+    clawedBackAt: null, // a clawed-back lead is not a close
   });
   // Inactive / non-agent users drop out through the User filter.
   assert.equal(seen.userFilter.role, 'agent');
@@ -180,6 +181,34 @@ test('stats: needConsent, approvalRate, lastMonth, trend; existing fields unchan
   const rx = statusFilter.label.$regex;
   assert.ok(rx.test('Sent') && rx.test('SENT'));
   assert.ok(!rx.test('Consent Confirmed') && !rx.test('Consent Rejected'));
+});
+
+test('stats: a clawed-back lead is not approved / disbursed, still submitted', async (t) => {
+  const now = new Date();
+  const thisMonth = new Date(now.getFullYear(), now.getMonth(), 1, 12);
+  const leads = [
+    { status: 'approved', commissionStatus: 'pending', createdAt: thisMonth },
+    { status: 'approved', commissionStatus: 'clawed_back', createdAt: thisMonth, clawedBackAt: thisMonth },
+    { status: 'disbursed', commissionStatus: 'clawed_back', createdAt: thisMonth, clawedBackAt: thisMonth },
+    { status: 'rejected', commissionStatus: 'none', createdAt: thisMonth },
+  ];
+  const counts = [];
+  t.mock.method(Lead, 'countDocuments', async (f) => { counts.push(f); return 0; });
+  let selected;
+  t.mock.method(Lead, 'find', (f) => ({ select: async (fields) => { if (!f.commissionStatus) selected = fields; return f.commissionStatus === 'paid' ? [] : leads; } }));
+  t.mock.method(EmployeeStatus, 'find', () => chain([]));
+  const res = fakeRes();
+  await ctrl.stats({ user: { _id: 'u1' } }, res);
+  assert.equal(res.statusCode, 200);
+  const byStatus = (st) => counts.find((f) => f.status === st);
+  assert.ok('clawedBackAt' in byStatus('approved') && byStatus('approved').clawedBackAt === null);
+  assert.ok('clawedBackAt' in byStatus('disbursed') && byStatus('disbursed').clawedBackAt === null);
+  assert.equal('clawedBackAt' in byStatus('rejected'), false);
+  assert.equal('clawedBackAt' in counts.find((f) => !f.status && !f.cpvDone && !f.activateDone), false, 'total keeps them');
+  assert.match(selected, /\bclawedBackAt\b/);
+  assert.equal(res.body.thisMonth.submitted, 4);
+  assert.equal(res.body.thisMonth.approved, 1);
+  assert.equal(res.body.approvalRate, 25); // 1 of 4 submitted
 });
 
 test('stats: approvalRate 0 with no submitted leads', async (t) => {

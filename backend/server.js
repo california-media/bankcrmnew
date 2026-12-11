@@ -100,6 +100,7 @@ app.use('/api/webhooks',          require('./routes/webhook.routes'));
 app.use('/api/legal',             require('./routes/legalPage.routes'));
 app.use('/api/featured-products', require('./routes/featuredProduct.routes'));
 app.use('/api/credit-notes',      require('./routes/creditNote.routes'));
+app.use('/api/clawbacks',         require('./routes/clawback.routes'));
 app.use('/api/invoices',          require('./routes/invoice.routes'));
 app.use('/api/company-settings',  require('./routes/companySettings.routes'));
 app.use('/api/promotions',        require('./routes/promotion.routes'));

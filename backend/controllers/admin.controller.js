@@ -5,6 +5,10 @@ const { releaseSubAgents } = require('../utils/superAgent');
 const { createAndEmit } = require('../utils/notify');
 const { sendPartnerWelcome } = require('../services/partnerWelcome.service');
 
+// A clawed-back lead keeps status 'approved'/'disbursed' but no longer counts as one.
+// Aggregation form: true when clawedBackAt is missing or null.
+const NOT_CLAWED_BACK = { $not: ['$clawedBackAt'] };
+
 const sanitizeAgent = (user) => ({
   id: user._id,
   _id: user._id,
@@ -50,7 +54,7 @@ const listAgentsWhere = (superOnly) => async (req, res) => {
         $group: {
           _id: '$agent',
           total: { $sum: 1 },
-          approved: { $sum: { $cond: [{ $eq: ['$status', 'approved'] }, 1, 0] } },
+          approved: { $sum: { $cond: [{ $and: [{ $eq: ['$status', 'approved'] }, NOT_CLAWED_BACK] }, 1, 0] } },
           paidCommission: {
             $sum: { $cond: [{ $eq: ['$commissionStatus', 'paid'] }, '$commission', 0] },
           },
@@ -87,14 +91,16 @@ exports.overview = async (req, res) => {
       User.countDocuments({ role: 'agency' }),
       require('../models/Bank').countDocuments(),
       Lead.countDocuments(),
-      Lead.countDocuments({ status: 'approved' }),
+      Lead.countDocuments({ status: 'approved', clawedBackAt: null }),
       Lead.countDocuments({ status: { $in: ['submitted', 'under_review'] } }),
-      Lead.countDocuments({ status: { $in: ['submitted', 'under_review', 'assigned', 'approved'] } }),
-      Lead.countDocuments({ cpvDone: true }),
-      Lead.countDocuments({ activateDone: true }),
+      Lead.countDocuments({ status: { $in: ['submitted', 'under_review', 'assigned', 'approved'] }, clawedBackAt: null }),
+      Lead.countDocuments({ cpvDone: true, clawedBackAt: null }),
+      Lead.countDocuments({ activateDone: true, clawedBackAt: null }),
       Lead.aggregate([{ $match: { commissionStatus: 'paid' } }, { $group: { _id: null, sum: { $sum: '$commission' } } }]),
       Lead.aggregate([{ $match: { commissionStatus: 'payable' } }, { $group: { _id: null, sum: { $sum: '$commission' } } }]),
-      Lead.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
+      // Clawed-back leads get their own 'clawed_back' bucket (never approved /
+      // disbursed), so the stages still add up to totalLeads.
+      Lead.aggregate([{ $group: { _id: { $cond: [{ $ifNull: ['$clawedBackAt', false] }, 'clawed_back', '$status'] }, count: { $sum: 1 } } }]),
       Lead.aggregate([
         { $match: { commissionStatus: 'paid' } },
         { $group: { _id: '$agent', paid: { $sum: '$commission' } } },
@@ -120,14 +126,18 @@ exports.overview = async (req, res) => {
       { status: 'disbursed', label: 'Disbursed', count: pipelineMap.disbursed || 0 },
       { status: 'rejected', label: 'Rejected', count: pipelineMap.rejected || 0 },
     ];
+    // Only when there are any. `_id` too, matching the raw group key.
+    if (pipelineMap.clawed_back) {
+      pipeline.push({ _id: 'clawed_back', status: 'clawed_back', label: 'Clawed Back', count: pipelineMap.clawed_back });
+    }
 
     const [thisMonthLeads, lastMonthLeads, thisMonthPaid, lastMonthPaid, thisMonthActive, lastMonthActive] = await Promise.all([
       Lead.countDocuments({ createdAt: { $gte: startOfMonth } }),
       Lead.countDocuments({ createdAt: { $gte: startOfLastMonth, $lt: startOfMonth } }),
       Lead.aggregate([{ $match: { commissionStatus: 'paid', createdAt: { $gte: startOfMonth } } }, { $group: { _id: null, sum: { $sum: '$commission' } } }]),
       Lead.aggregate([{ $match: { commissionStatus: 'paid', createdAt: { $gte: startOfLastMonth, $lt: startOfMonth } } }, { $group: { _id: null, sum: { $sum: '$commission' } } }]),
-      Lead.countDocuments({ status: { $in: ['submitted', 'under_review', 'assigned', 'approved'] }, createdAt: { $gte: startOfMonth } }),
-      Lead.countDocuments({ status: { $in: ['submitted', 'under_review', 'assigned', 'approved'] }, createdAt: { $gte: startOfLastMonth, $lt: startOfMonth } }),
+      Lead.countDocuments({ status: { $in: ['submitted', 'under_review', 'assigned', 'approved'] }, clawedBackAt: null, createdAt: { $gte: startOfMonth } }),
+      Lead.countDocuments({ status: { $in: ['submitted', 'under_review', 'assigned', 'approved'] }, clawedBackAt: null, createdAt: { $gte: startOfLastMonth, $lt: startOfMonth } }),
     ]);
     const delta = (curr, prev) => prev === 0 ? null : +((curr - prev) / prev * 100).toFixed(1);
 
@@ -182,14 +192,14 @@ exports.getAgent = async (req, res) => {
       : [];
 
     const leads = await Lead.find({ agent: agent._id })
-      .select('status commission commissionStatus createdAt customerName bank productType loanAmount leadNumber')
+      .select('status commission commissionStatus createdAt customerName bank productType loanAmount leadNumber clawedBackAt')
       .populate('bank', 'name')
       .sort({ createdAt: -1 });
 
     const paidLeads = leads.filter((l) => l.commissionStatus === 'paid');
     const stats = {
       total: leads.length,
-      approved: leads.filter((l) => ['approved', 'disbursed'].includes(l.status)).length,
+      approved: leads.filter((l) => ['approved', 'disbursed'].includes(l.status) && !l.clawedBackAt).length,
       paid: paidLeads.length,
       paidCommission: paidLeads.reduce((s, l) => s + (l.commission || 0), 0),
       pending: leads.filter((l) => ['submitted', 'under_review', 'assigned'].includes(l.status)).length,

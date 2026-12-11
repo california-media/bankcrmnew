@@ -165,8 +165,8 @@ function makeCoinsService(deps) {
         const ids = await consentIds(/confirm/i); // same label match as the WhatsApp webhook
         return ids.length ? Lead.countDocuments({ agent: userId, createdAt: inMonth, consentStatus: { $in: ids } }) : 0;
       }
-      case 'approvals': // same rule as /leads/stats thisMonth.approved, on the Dubai month
-        return Lead.countDocuments({ agent: userId, createdAt: inMonth, status: { $in: ['approved', 'disbursed'] } });
+      case 'approvals': // same rule as /leads/stats thisMonth.approved, on the Dubai month; clawed-back leads don't count
+        return Lead.countDocuments({ agent: userId, createdAt: inMonth, status: { $in: ['approved', 'disbursed'] }, clawedBackAt: null });
       case 'watch_guide':
         return CoinActivity.countDocuments({ user: userId, type: 'watch_guide' });
       default:

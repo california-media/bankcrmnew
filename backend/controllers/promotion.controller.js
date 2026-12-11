@@ -32,8 +32,9 @@ function calendarWindowRange(windowMonths, refDate = new Date()) {
 
 // Disbursed-lead count for a given set of product types (cards/loans/
 // accounts, any combination), optionally bounded to a date range.
+// A clawed-back lead keeps status 'disbursed' but no longer counts.
 async function disbursedCount(agentId, productTypes, start, end) {
-  const filter = { agent: agentId, productType: { $in: productTypes }, status: 'disbursed' };
+  const filter = { agent: agentId, productType: { $in: productTypes }, status: 'disbursed', clawedBackAt: null };
   if (start && end) filter.createdAt = { $gte: start, $lt: end };
   return Lead.countDocuments(filter);
 }
@@ -250,7 +251,7 @@ exports.myProgress = async (req, res) => {
 // on each award) — purely a display filter.
 exports.adminOverview = async (req, res) => {
   try {
-    const agentIds = await Lead.distinct('agent', { productType: { $in: ALL_PRODUCT_TYPES }, status: 'disbursed' });
+    const agentIds = await Lead.distinct('agent', { productType: { $in: ALL_PRODUCT_TYPES }, status: 'disbursed', clawedBackAt: null });
     await Promise.all(agentIds.map((id) => syncAwardsForAgent(id)));
 
     const filter = {};
@@ -276,7 +277,7 @@ exports.monthlyCounts = async (req, res) => {
   try {
     const { key: month, start, end } = monthRange(req.query.month);
     const rows = await Lead.aggregate([
-      { $match: { productType: { $in: ALL_PRODUCT_TYPES }, status: 'disbursed', createdAt: { $gte: start, $lt: end }, agent: { $ne: null } } },
+      { $match: { productType: { $in: ALL_PRODUCT_TYPES }, status: 'disbursed', clawedBackAt: null, createdAt: { $gte: start, $lt: end }, agent: { $ne: null } } },
       { $group: { _id: { agent: '$agent', productType: '$productType' }, count: { $sum: 1 } } },
     ]);
     const agentIds = [...new Set(rows.map((r) => String(r._id.agent)))];

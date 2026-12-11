@@ -75,7 +75,8 @@ exports.subAgents = async (req, res) => {
     const subs = await User.find({ superAgent: req.user._id }).select('name email phone isActive createdAt').sort({ createdAt: -1 }).lean();
     const counts = await Lead.aggregate([
       { $match: { superAgent: req.user._id, status: { $ne: 'draft' } } },
-      { $group: { _id: '$agent', total: { $sum: 1 }, approved: { $sum: { $cond: [{ $in: ['$status', ['approved', 'disbursed']] }, 1, 0] } } } },
+      // A clawed-back lead still counts in total but not as approved ($not: clawedBackAt missing or null).
+      { $group: { _id: '$agent', total: { $sum: 1 }, approved: { $sum: { $cond: [{ $and: [{ $in: ['$status', ['approved', 'disbursed']] }, { $not: ['$clawedBackAt'] }] }, 1, 0] } } } },
     ]);
     const by = Object.fromEntries(counts.map((c) => [String(c._id), c]));
     res.json({

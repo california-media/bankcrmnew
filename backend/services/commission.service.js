@@ -232,6 +232,7 @@ async function getMonthlyBonus(agentId, year, month) {
   const approvedCount = await Lead.countDocuments({
     agent: agentId,
     status: { $in: ['approved', 'disbursed'] },
+    clawedBackAt: null, // a clawed-back lead keeps its status but is no longer an approval
     updatedAt: { $gte: start, $lt: end },
   });
 

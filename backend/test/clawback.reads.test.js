@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const Lead = require('../models/Lead');
 const User = require('../models/User');
 const Clawback = require('../models/Clawback');
+const Invoice = require('../models/Invoice');
 const commissionService = require('../services/commission.service');
 const leadCtrl = require('../controllers/lead.controller');
 const superCtrl = require('../controllers/superAgent.controller');
@@ -64,18 +65,32 @@ test('myLedger adds clawbackDue and the newest-first clawbacks rows', async (t) 
   }]);
 });
 
-test('myLedger: amount is debt plus lost; clawbackDue defaults to 0; deleted lead is tolerated', async (t) => {
+test('myLedger: amount is debt plus lost plus the cancelled hold; clawbackDue defaults to 0; deleted lead is tolerated', async (t) => {
   t.mock.method(commissionService, 'getAgentLedger', async () => ({}));
   t.mock.method(commissionService, 'getMonthlyBonus', async () => 0);
   t.mock.method(User, 'findById', () => chainOf({ _id: AGENT }));
   t.mock.method(Clawback, 'find', () => chainOf([
     { _id: 'c2', lead: null, agentDebt: 150, agentLost: 250, reason: 'r', createdAt: new Date() },
+    { _id: 'c3', lead: null, agentDebt: 300, agentLost: 0, agentHoldCancelled: 100, reason: 'r', createdAt: new Date() },
   ]));
   const res = fakeRes();
   await leadCtrl.myLedger({ user: { _id: AGENT, role: 'agent' } }, res);
   assert.equal(res.body.clawbackDue, 0);
   assert.equal(res.body.clawbacks[0].amount, 400);
+  assert.equal(res.body.clawbacks[1].amount, 400);
   assert.equal(res.body.clawbacks[0].leadNumber, undefined);
+});
+
+test('myLedger: a reward that was all on hold shows the held amount, not AED 0', async (t) => {
+  t.mock.method(commissionService, 'getAgentLedger', async () => ({}));
+  t.mock.method(commissionService, 'getMonthlyBonus', async () => 0);
+  t.mock.method(User, 'findById', () => chainOf({ _id: AGENT, clawbackDue: 0 }));
+  t.mock.method(Clawback, 'find', () => chainOf([
+    { _id: 'c4', lead: { _id: 'l4', leadNumber: 'LD-4', customerName: 'Held' }, agentDebt: 0, agentLost: 0, agentHoldCancelled: 400, reason: 'r', createdAt: new Date() },
+  ]));
+  const res = fakeRes();
+  await leadCtrl.myLedger({ user: { _id: AGENT, role: 'agent' } }, res);
+  assert.equal(res.body.clawbacks[0].amount, 400);
 });
 
 test('super agent earnings include their own clawbackDue', async (t) => {
@@ -193,17 +208,25 @@ test('getOne: Coordinator / CPV / Sales get no clawback deductions; Account Acce
 const OWNER = 'cccccccccccccccccccccccc';
 const asDoc = (o) => ({ ...o, toObject: () => ({ ...o }) });
 const daysAgo = (n) => new Date(Date.now() - n * 86400000);
+// The owner's list also reads the paid invoices holding its leads and its wallet balance.
+const stubOwnerContext = (t, { paidInvoices = [], bucketBalance = 0 } = {}) => {
+  const seen = { invoiceFind: [], userReads: [] };
+  t.mock.method(Invoice, 'find', (f) => { seen.invoiceFind.push(f); return chainOf(paidInvoices); });
+  t.mock.method(User, 'findById', (id) => { seen.userReads.push(String(id)); return chainOf({ _id: id, bucketBalance }); });
+  return seen;
+};
 
 test('Owner lead list: each row carries clawback info; only an open credit card window is allowed', async (t) => {
   const calls = [];
   const card = asDoc({
     _id: 'l1', productType: 'credit_card', status: 'disbursed', agent: 'a1', commission: 400, grossCommission: 600,
-    commissionStatus: 'paid', agencyPaymentStatus: 'agency_paid', cardProduct: { _id: 'c1', clawbackDays: 90 },
+    commissionStatus: 'paid', agencyPaymentStatus: 'received', cardProduct: { _id: 'c1', clawbackDays: 90 },
     statusHistory: [{ status: 'approved', changedAt: daysAgo(10) }],
   });
   const expired = asDoc({ ...card, _id: 'l2', cardProduct: { _id: 'c2', clawbackDays: 30 }, statusHistory: [{ status: 'approved', changedAt: daysAgo(40) }] });
   const loan = asDoc({ ...card, _id: 'l3', productType: 'loan', cardProduct: null });
   t.mock.method(Lead, 'find', () => chainOf([card, expired, loan], calls));
+  const ctx = stubOwnerContext(t);
   const res = fakeRes();
   await leadCtrl.listForAgency({ user: { _id: OWNER, role: 'agency' } }, res);
   assert.equal(res.statusCode, 200);
@@ -212,11 +235,69 @@ test('Owner lead list: each row carries clawback info; only an open credit card 
   assert.equal(a.clawback.refund, 600);
   assert.equal(a.clawback.paidByAgency, true);
   assert.ok(a.clawback.until);
+  assert.equal('reason' in a.clawback, false);
   assert.equal(b.clawback.allowed, false);
+  assert.equal(b.clawback.reason, 'The clawback period for this lead has ended');
   assert.equal(c.clawback.allowed, false);
+  assert.equal('reason' in c.clawback, false, 'a loan lead gets no reason note');
+  // One invoice query and one wallet read for the whole list.
+  assert.equal(ctx.invoiceFind.length, 1);
+  assert.deepEqual(ctx.invoiceFind[0].$or[0].lead.$in, ['l1', 'l2', 'l3']);
+  assert.deepEqual(ctx.userReads, [OWNER]);
   const cardPop = calls.find((x) => x[0] === 'populate' && x[1] === 'cardProduct');
   assert.match(cardPop[2], /clawbackDays/);
   assert.match(cardPop[2], /clawbackMonths/);
+});
+
+test('Owner lead list: a lead whose payment awaits admin confirmation (agency_paid) is not allowed yet', async (t) => {
+  const awaiting = asDoc({
+    _id: 'l5', productType: 'credit_card', status: 'approved', agent: 'a1', commission: 400, grossCommission: 600,
+    commissionStatus: 'pending', agencyPaymentStatus: 'agency_paid', cardProduct: { _id: 'c1', clawbackDays: 90 },
+    statusHistory: [{ status: 'approved', changedAt: daysAgo(10) }],
+  });
+  t.mock.method(Lead, 'find', () => chainOf([awaiting]));
+  stubOwnerContext(t);
+  const res = fakeRes();
+  await leadCtrl.listForAgency({ user: { _id: OWNER, role: 'agency' } }, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body[0].clawback.allowed, false);
+  assert.ok(res.body[0].clawback.until, 'the window end is still given');
+  assert.equal(res.body[0].clawback.paidByAgency, true);
+  assert.equal(res.body[0].clawback.reason, 'Wait until admin confirms your payment for this lead');
+});
+
+test('Owner lead list: agency_paid on a paid invoice is allowed (the invoice is the confirmation); not on one still waits', async (t) => {
+  const base = {
+    productType: 'credit_card', status: 'approved', agent: 'a1', commission: 400, grossCommission: 600,
+    commissionStatus: 'pending', agencyPaymentStatus: 'agency_paid', cardProduct: { _id: 'c1', clawbackDays: 90 },
+    statusHistory: [{ status: 'approved', changedAt: daysAgo(10) }],
+  };
+  t.mock.method(Lead, 'find', () => chainOf([asDoc({ ...base, _id: 'l9' }), asDoc({ ...base, _id: 'l10' })]));
+  stubOwnerContext(t, { paidInvoices: [{ lead: 'l9' }] });
+  const res = fakeRes();
+  await leadCtrl.listForAgency({ user: { _id: OWNER, role: 'agency' } }, res);
+  const [onInvoice, waiting] = res.body.map((r) => r.clawback);
+  assert.deepEqual([onInvoice.allowed, onInvoice.paidByAgency, onInvoice.refund, 'reason' in onInvoice], [true, true, 600, false]);
+  assert.deepEqual([waiting.allowed, waiting.reason], [false, 'Wait until admin confirms your payment for this lead']);
+});
+
+test('Owner lead list: a pending lead on a paid invoice is previewed as paid; wallet cover per row', async (t) => {
+  const base = {
+    productType: 'credit_card', status: 'approved', agent: OWNER, commission: 700, grossCommission: 600,
+    commissionStatus: 'paid', cardProduct: { _id: 'c1', clawbackDays: 90 },
+    statusHistory: [{ status: 'approved', changedAt: daysAgo(10) }],
+  };
+  const onInvoice = asDoc({ ...base, _id: 'l7', agencyPaymentStatus: 'pending' });
+  const notOnInvoice = asDoc({ ...base, _id: 'l8', agencyPaymentStatus: 'pending' });
+  t.mock.method(Lead, 'find', () => chainOf([onInvoice, notOnInvoice]));
+  stubOwnerContext(t, { paidInvoices: [{ leads: ['l7', 'other'] }], bucketBalance: 250 });
+  const res = fakeRes();
+  await leadCtrl.listForAgency({ user: { _id: OWNER, role: 'agency' } }, res);
+  const [a, b] = res.body.map((r) => r.clawback);
+  // On the paid invoice: refund 600 − its 700 reward → refund 0, netted 600, owes 100, all covered by the wallet.
+  assert.deepEqual([a.paidByAgency, a.refund, a.netted, a.fromWallet, a.owe], [true, 0, 600, 100, 0]);
+  // Not invoiced, unpaid: nothing to net, the whole 700 owed; the wallet covers 250.
+  assert.deepEqual([b.paidByAgency, b.refund, b.netted, b.fromWallet, b.owe], [false, 0, 0, 250, 450]);
 });
 
 test('Coordinator lead list: no clawback info', async (t) => {

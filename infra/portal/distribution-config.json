@@ -6,32 +6,76 @@
   "HttpVersion": "http2and3",
   "IsIPV6Enabled": true,
   "DefaultRootObject": "index.html",
-  "Aliases": { "Quantity": 0 },
+  "Aliases": {
+    "Quantity": 2,
+    "Items": [
+      "portal.mysilah.ae",
+      "app.mysilah.ae"
+    ]
+  },
   "Origins": {
     "Quantity": 1,
-    "Items": [{
-      "Id": "portal-s3",
-      "DomainName": "mysilah-portal-prod.s3.us-east-1.amazonaws.com",
-      "OriginAccessControlId": "E3EB2LWU3F3G6T",
-      "S3OriginConfig": { "OriginAccessIdentity": "" }
-    }]
+    "Items": [
+      {
+        "Id": "portal-s3",
+        "DomainName": "mysilah-portal-prod.s3.us-east-1.amazonaws.com",
+        "OriginAccessControlId": "E3EB2LWU3F3G6T",
+        "S3OriginConfig": {
+          "OriginAccessIdentity": ""
+        }
+      }
+    ]
   },
   "DefaultCacheBehavior": {
     "TargetOriginId": "portal-s3",
     "ViewerProtocolPolicy": "redirect-to-https",
-    "AllowedMethods": { "Quantity": 2, "Items": ["GET", "HEAD"], "CachedMethods": { "Quantity": 2, "Items": ["GET", "HEAD"] } },
+    "AllowedMethods": {
+      "Quantity": 2,
+      "Items": [
+        "GET",
+        "HEAD"
+      ],
+      "CachedMethods": {
+        "Quantity": 2,
+        "Items": [
+          "GET",
+          "HEAD"
+        ]
+      }
+    },
     "Compress": true,
     "CachePolicyId": "658327ea-f89d-4fab-a63d-7e88639e58f6",
     "FunctionAssociations": {
       "Quantity": 1,
-      "Items": [{ "EventType": "viewer-request", "FunctionARN": "arn:aws:cloudfront::167041753345:function/mysilah-portal-rewrites" }]
+      "Items": [
+        {
+          "EventType": "viewer-request",
+          "FunctionARN": "arn:aws:cloudfront::167041753345:function/mysilah-portal-rewrites"
+        }
+      ]
     }
   },
   "CustomErrorResponses": {
     "Quantity": 2,
     "Items": [
-      { "ErrorCode": 403, "ResponsePagePath": "/index.html", "ResponseCode": "200", "ErrorCachingMinTTL": 10 },
-      { "ErrorCode": 404, "ResponsePagePath": "/index.html", "ResponseCode": "200", "ErrorCachingMinTTL": 10 }
+      {
+        "ErrorCode": 403,
+        "ResponsePagePath": "/index.html",
+        "ResponseCode": "200",
+        "ErrorCachingMinTTL": 10
+      },
+      {
+        "ErrorCode": 404,
+        "ResponsePagePath": "/index.html",
+        "ResponseCode": "200",
+        "ErrorCachingMinTTL": 10
+      }
     ]
+  },
+  "ViewerCertificate": {
+    "ACMCertificateArn": "arn:aws:acm:us-east-1:167041753345:certificate/aa7c1c07-8b50-4f26-ad2a-4493c7e766df",
+    "SSLSupportMethod": "sni-only",
+    "MinimumProtocolVersion": "TLSv1.2_2021",
+    "CertificateSource": "acm"
   }
 }

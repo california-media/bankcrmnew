@@ -28,6 +28,8 @@ const notificationSchema = new mongoose.Schema(
         'support_ticket', 'bank_docs',
         'coins_awarded',
         'reward_clawed_back',
+        // Admin Notification Center broadcast (broadcast.controller.js)
+        'announcement',
       ],
       required: true,
     },

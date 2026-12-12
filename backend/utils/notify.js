@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const Notification = require('../models/Notification');
 const User = require('../models/User');
 const { getIO } = require('./io');
+const { sendPushForNotifications } = require('./push');
 
 function formatStatus(s) {
   return s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
@@ -50,6 +51,10 @@ async function createAndEmit(recipientIds, data, actorId) {
   if (io) {
     docs.forEach((doc) => io.to(String(doc.recipient)).emit('notification', doc));
   }
+
+  // Same notifications to the recipients' phones. Not awaited: a push problem
+  // never slows down or breaks the action that triggered it.
+  sendPushForNotifications(docs);
 }
 
 module.exports = { createAndEmit, getAdminIds, formatStatus };

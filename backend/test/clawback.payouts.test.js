@@ -524,25 +524,40 @@ for (const [name, handler, lead] of [
     const charge = handler === 'payFromBucketAgent' ? 500 : 800;
     assert.equal(seen.bucketWrites.length, 1);
     assert.deepEqual(seen.bucketWrites[0][1], { $inc: { bucketBalance: -charge } });
-    assert.deepEqual(seen.bucketFilters[0].bucketBalance, { $gte: charge }, 'only while the bucket holds it');
+    assert.equal(seen.bucketFilters[0].bucketBalance, undefined, 'admin may take the bucket below 0');
     assert.equal(seen.bucketInDb, 5000 + 600 - charge, 'refund kept');
     assert.equal(res.body.bucketBalance, 5000 - charge, 'the balance right after the charge (paid before the leads)');
   });
 
-  test(`${name}: the bucket does not hold the total → 400 "Not enough in the wallet", no lead paid, nothing written`, async (t) => {
+  test(`${name}: the bucket does not hold the total → admin pays anyway, the bucket goes below 0`, async (t) => {
     const agency = User.hydrate({ _id: AGENCY, role: 'agency', email: 'a@example.com', name: 'A', bucketBalance: 300 });
-    const dues = { [AGENT]: 100 };
-    const seen = stubWorld(t, dues, { agency });
+    const seen = stubWorld(t, { [AGENT]: 0 }, { agency });
     t.mock.method(Lead, 'find', async () => [leadDoc(lead)]);
     const res = await run(ctrl[handler], { body: { leadIds: [LEAD_1] } });
-    assert.equal(res.statusCode, 400);
-    assert.deepEqual(res.body, { message: 'Not enough in the wallet' });
-    assert.equal(seen.bucketInDb, 300, 'never below 0');
-    assert.equal(seen.bucketWrites.length, 0);
-    assert.equal(seen.saves.length, 0, 'no lead paid');
-    assert.equal(dues[AGENT], 100, 'the agent\'s debt untouched');
-    assert.equal(seen.agencyPayouts.length, 0);
-    assert.equal(seen.notifications.length, 0);
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    const charge = handler === 'payFromBucketAgent' ? 500 : 800;
+    assert.equal(seen.bucketInDb, 300 - charge, 'below 0');
+    assert.equal(res.body.bucketBalance, 300 - charge);
+    assert.ok(seen.saves.length > 0, 'lead paid');
+    const label = handler === 'payFromBucketAgent' ? 'agent payout' : 'full settlement';
+    const note = seen.notifications.find((n) => String(n.recipient) === AGENCY);
+    assert.equal(note.type, 'bucket_request');
+    assert.equal(note.title, 'Wallet in Minus');
+    assert.equal(note.body, `AED ${charge} taken from your wallet for 1 lead (${label}). Wallet balance: AED ${300 - charge}. Please top up your wallet.`);
+  });
+
+  test(`${name}: the agency is told what its wallet paid and the balance left`, async (t) => {
+    const agency = User.hydrate({ _id: AGENCY, role: 'agency', email: 'a@example.com', name: 'A', bucketBalance: 5000 });
+    const seen = stubWorld(t, { [AGENT]: 0 }, { agency });
+    t.mock.method(Lead, 'find', async () => [leadDoc(lead)]);
+    const res = await run(ctrl[handler], { body: { leadIds: [LEAD_1] } });
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    const [charge, left, label] = handler === 'payFromBucketAgent' ? [500, '4,500', 'agent payout'] : [800, '4,200', 'full settlement'];
+    const notes = seen.notifications.filter((n) => String(n.recipient) === AGENCY);
+    assert.equal(notes.length, 1);
+    assert.equal(notes[0].type, 'bucket_request');
+    assert.equal(notes[0].title, 'Wallet Used for Payout');
+    assert.equal(notes[0].body, `AED ${charge} taken from your wallet for 1 lead (${label}). Wallet balance: AED ${left}`);
   });
 
   test(`${name}: a lead write fails after the charge → the unpaid part goes back to the bucket, 500`, async (t) => {
@@ -786,7 +801,8 @@ test('adminPayFromBucket: a lead clawed back between the read and the write is n
   assert.deepEqual(payout.leads.map(String), [LEAD_1]);
   assert.equal(payout.totalSelected, 800);
   assert.equal(payout.bucketUsed, 800);
-  assert.deepEqual([...new Set(seen.notifications.map((n) => String(n.lead)))], [LEAD_1]);
+  const ready = seen.notifications.filter((n) => n.type === 'commission_payable');
+  assert.deepEqual([...new Set(ready.map((n) => String(n.lead)))], [LEAD_1]);
 });
 
 test('adminPayFromBucket: every selected lead clawed back meanwhile → 400, nothing moves', async (t) => {
@@ -803,18 +819,18 @@ test('adminPayFromBucket: every selected lead clawed back meanwhile → 400, not
   assert.equal(seen.notifications.length, 0);
 });
 
-test('adminPayFromBucket: the bucket does not hold the total → 400 "Not enough in the wallet", no lead touched', async (t) => {
+test('adminPayFromBucket: the bucket does not hold the total → admin pays anyway, the bucket goes below 0', async (t) => {
   const agency = User.hydrate({ _id: AGENCY, role: 'agency', email: 'a@example.com', name: 'A', bucketBalance: 1000 });
   const seen = stubWorld(t, {}, { agency });
   t.mock.method(Lead, 'find', async () => pendingLeads()); // 800 + 300
   const updateMany = t.mock.method(Lead, 'updateMany', async () => ({ matchedCount: 2 }));
   const res = await run(ctrl.adminPayFromBucket, { body: { leadIds: [LEAD_1, LEAD_2] } });
-  assert.equal(res.statusCode, 400);
-  assert.deepEqual(res.body, { message: 'Not enough in the wallet' });
-  assert.equal(updateMany.mock.callCount(), 0);
-  assert.equal(seen.bucketInDb, 1000);
-  assert.equal(seen.agencyPayouts.length, 0);
-  assert.equal(seen.notifications.length, 0);
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.ok(updateMany.mock.callCount() > 0, 'leads marked');
+  assert.equal(seen.bucketInDb, 1000 - 1100, 'below 0');
+  const note = seen.notifications.find((n) => String(n.recipient) === AGENCY && n.type === 'bucket_request');
+  assert.equal(note.title, 'Wallet in Minus');
+  assert.equal(note.body, 'AED 1,100 taken from your wallet for 2 leads (commission payment). Wallet balance: AED -100. Please top up your wallet.');
 });
 
 test('adminPayFromBucket: the lead write fails after the charge → all of it goes back to the bucket, 500', async (t) => {
@@ -878,7 +894,11 @@ test('Commission Ready (adminPayFromBucket): agency + agent, no Coordinator copy
   t.mock.method(Lead, 'updateMany', async () => ({ matchedCount: 1, modifiedCount: 1 }));
   const res = await run(ctrl.adminPayFromBucket, { body: { leadIds: [LEAD_1] } });
   assert.equal(res.statusCode, 200, JSON.stringify(res.body));
-  assert.deepEqual(recipients(seen), [AGENCY, AGENT].sort());
+  const ready = seen.notifications.filter((n) => n.type === 'commission_payable');
+  assert.deepEqual(ready.map((n) => String(n.recipient)).sort(), [AGENCY, AGENT].sort());
+  // The wallet note goes to the agency alone, no Coordinator copy either
+  const wallet = seen.notifications.filter((n) => n.type === 'bucket_request');
+  assert.deepEqual(wallet.map((n) => String(n.recipient)), [AGENCY]);
 });
 
 test('Commission Ready (submitPayout by an Account Access employee): the agency owner gets it, no Coordinator copy', async (t) => {

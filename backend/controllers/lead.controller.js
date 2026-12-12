@@ -1853,6 +1853,27 @@ const notifyAgentsPaid = async (paid, actorId) => {
   } catch (_) {}
 };
 
+// Tells the agency what an admin payout took from its wallet and what is left;
+// a wallet below 0 also asks for a top-up. Wallet money: no Coordinator copy.
+const notifyAgencyWalletUsed = async (agencyId, { amount, count, label, balance }, actorId) => {
+  if (!Number.isFinite(Number(balance))) return;
+  try {
+    const fmt = (n) => Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    const minus = Number(balance) < 0;
+    await createAndEmit(
+      [String(agencyId)],
+      {
+        type: 'bucket_request',
+        title: minus ? 'Wallet in Minus' : 'Wallet Used for Payout',
+        body: `AED ${fmt(amount)} taken from your wallet for ${count} lead${count === 1 ? '' : 's'} (${label}). Wallet balance: AED ${fmt(balance)}`
+          + (minus ? '. Please top up your wallet.' : ''),
+        noCoordinatorCopy: true,
+      },
+      actorId,
+    );
+  } catch (_) {}
+};
+
 /**
  * POST /api/leads/:id/mark-paid  (admin)
  * Sends payout to agent and records a snapshot in payoutHistory. The payout
@@ -2207,11 +2228,11 @@ exports.payFromBucketAgent = async (req, res) => {
     const agency = await User.findById(agencyIds[0]);
     if (!agency) return res.status(404).json({ message: 'Agency not found' });
 
-    // The bucket pays first, only while it holds the whole net (conditional
-    // $inc, never below 0): not enough → 400, no lead is paid. $inc, not
+    // The bucket pays first ($inc). Admin may take it below 0 (the agency
+    // owes the minus, as before the clawback work). $inc, not
     // read-then-save: a clawback refund ($inc) that lands meanwhile is kept.
     const toCharge = leads.reduce((sum, l) => sum + (l.commission || 0) - holdAmounts[String(l._id)], 0);
-    let charged = await creditWallet(agencyIds[0], 0, { debit: toCharge });
+    let charged = await creditWallet(agencyIds[0], 0, { debit: toCharge, allowMinus: true });
     if (!charged) return res.status(400).json({ message: NOT_ENOUGH_IN_WALLET });
 
     // One lead at a time: the agent's payout first repays their clawback debt
@@ -2265,6 +2286,7 @@ exports.payFromBucketAgent = async (req, res) => {
     });
 
     await notifyAgentsPaid(paid, req.user._id);
+    await notifyAgencyWalletUsed(agencyIds[0], { amount: netTotal, count: paid.length, label: 'agent payout', balance: charged?.bucketBalance }, req.user._id);
 
     res.json({ count: paid.length, bucketBalance: charged?.bucketBalance });
   } catch (err) {
@@ -2325,11 +2347,11 @@ exports.payFromBucketFull = async (req, res) => {
     const agency = await User.findById(agencyIds[0]);
     if (!agency) return res.status(404).json({ message: 'Agency not found' });
 
-    // The bucket pays first, only while it holds the whole gross (conditional
-    // $inc, never below 0): not enough → 400, no lead is paid. $inc, not
+    // The bucket pays first ($inc). Admin may take it below 0 (the agency
+    // owes the minus, as before the clawback work). $inc, not
     // read-then-save: a clawback refund ($inc) that lands meanwhile is kept.
     const toCharge = leads.reduce((sum, l) => sum + (l.grossCommission || 0), 0);
-    let charged = await creditWallet(agencyIds[0], 0, { debit: toCharge });
+    let charged = await creditWallet(agencyIds[0], 0, { debit: toCharge, allowMinus: true });
     if (!charged) return res.status(400).json({ message: NOT_ENOUGH_IN_WALLET });
 
     // One lead at a time: the agent's payout first repays their clawback debt
@@ -2385,6 +2407,7 @@ exports.payFromBucketFull = async (req, res) => {
     });
 
     await notifyAgentsPaid(paid, req.user._id);
+    await notifyAgencyWalletUsed(agencyIds[0], { amount: grossTotal, count: paid.length, label: 'full settlement', balance: charged?.bucketBalance }, req.user._id);
 
     res.json({ count: paid.length, bucketBalance: charged?.bucketBalance });
   } catch (err) {
@@ -2468,11 +2491,11 @@ exports.adminPayFromBucket = async (req, res) => {
     const agency = await User.findById(agencyIds[0]);
     if (!agency) return res.status(404).json({ message: 'Agency not found' });
 
-    // The bucket pays first, only while it holds the whole gross (conditional
-    // $inc, never below 0): not enough → 400, no lead is touched. $inc, not
+    // The bucket pays first ($inc). Admin may take it below 0 (the agency
+    // owes the minus, as before the clawback work). $inc, not
     // read-then-save: a clawback refund ($inc) that lands meanwhile is kept.
     const toCharge = leads.reduce((sum, l) => sum + (l.grossCommission || 0), 0);
-    let charged = await creditWallet(agencyIds[0], 0, { debit: toCharge });
+    let charged = await creditWallet(agencyIds[0], 0, { debit: toCharge, allowMinus: true });
     if (!charged) return res.status(400).json({ message: NOT_ENOUGH_IN_WALLET });
 
     // Never marks a clawed-back lead received (a clawback can land between the
@@ -2539,6 +2562,7 @@ exports.adminPayFromBucket = async (req, res) => {
         )
       );
     } catch (_) {}
+    await notifyAgencyWalletUsed(agencyIds[0], { amount: total, count: paidLeads.length, label: 'commission payment', balance: charged?.bucketBalance }, req.user._id);
 
     res.json({ count: paidLeads.length, bucketBalance: charged?.bucketBalance });
   } catch (err) {

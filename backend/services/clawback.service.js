@@ -160,7 +160,9 @@ const NOT_ENOUGH_IN_WALLET = 'Not enough in the wallet';
 // (the debt waits for the next credit).
 // Returns { repaid, added, bucketBalance }, or null when nothing was written:
 // the agency is missing, or its wallet does not hold `debit`.
-const creditWallet = async (agencyId, amount, { debit = 0, repayDebt = true } = {}) => {
+// allowMinus: the debit may take the wallet below 0 (admin paying from a
+// bucket that does not hold enough: the agency owes the minus).
+const creditWallet = async (agencyId, amount, { debit = 0, repayDebt = true, allowMinus = false } = {}) => {
   const credit = money(amount);
   const taken = money(debit);
   if (!credit && !taken) {
@@ -178,13 +180,13 @@ const creditWallet = async (agencyId, amount, { debit = 0, repayDebt = true } = 
       filter.clawbackDue = { $gte: repaid };
       inc.clawbackDue = -repaid;
     }
-    if (taken > 0) filter.bucketBalance = { $gte: taken };
+    if (taken > 0 && !allowMinus) filter.bucketBalance = { $gte: taken };
     const wallet = await User.findOneAndUpdate(filter, { $inc: inc }, { returnDocument: 'after' });
     if (wallet) return { repaid, added, bucketBalance: wallet.bucketBalance };
     // Missed with no debt condition: the agency is missing or its wallet is short.
     if (!repaid) return null;
     const now = await User.findById(agencyId).select('bucketBalance').lean();
-    if (!now || (taken > 0 && (Number(now.bucketBalance) || 0) < taken)) return null;
+    if (!now || (taken > 0 && !allowMinus && (Number(now.bucketBalance) || 0) < taken)) return null;
   }
   return null;
 };

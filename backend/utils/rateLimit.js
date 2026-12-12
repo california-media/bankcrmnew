@@ -10,17 +10,32 @@ function makeRateLimiter({ windowMs, max, now = () => Date.now() }) {
     }
   }
 
+  const recent = (key, t) => (hits.get(key) || []).filter((x) => t - x < windowMs);
+
   /** Records a hit for `key`; true when this hit is over the limit. */
   function hit(key) {
     const t = now();
     sweep(t);
-    const list = (hits.get(key) || []).filter((x) => t - x < windowMs);
+    const list = recent(key, t);
     list.push(t);
     hits.set(key, list);
     return list.length > max;
   }
 
-  return { hit, size: () => hits.size };
+  /** How long until `key` may try again: 0 while it has fewer than `max` hits in the window. */
+  function waitMs(key) {
+    const t = now();
+    const list = recent(key, t);
+    if (list.length < max) return 0;
+    return windowMs - (t - list[list.length - max]);
+  }
+
+  /** Forgets `key` (e.g. after a successful login). */
+  function clear(key) {
+    hits.delete(key);
+  }
+
+  return { hit, waitMs, clear, size: () => hits.size };
 }
 
 module.exports = { makeRateLimiter };

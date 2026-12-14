@@ -16,9 +16,10 @@ const fakeRes = () => {
 const chain = (docs) => { const c = { select: () => c, lean: async () => docs }; return c; };
 test.beforeEach(() => ctrl._clearLeaderboardCache());
 
-function stubBoard(t, rows, agents, coins = []) {
+function stubBoard(t, rows, agents, coins = [], olderUnlisted = 0) {
   const seen = { aggregates: 0 };
-  t.mock.method(Lead, 'aggregate', async (p) => { seen.aggregates += 1; seen.pipeline = p; return rows.map(([id, closed]) => ({ _id: id, closed })); });
+  t.mock.method(Lead, 'aggregate', async (p) => { seen.aggregates += 1; seen.pipeline = p; return rows.map(([id, closed, lastClosedAt]) => ({ _id: id, closed, lastClosedAt })); });
+  t.mock.method(User, 'countDocuments', async (f) => { seen.countFilter = f; return olderUnlisted; });
   t.mock.method(CoinTransaction, 'aggregate', async (p) => { seen.coinPipeline = p; return coins.map(([id, n]) => ({ _id: id, coins: n })); });
   t.mock.method(User, 'find', (f) => { seen.userFilter = f; return chain(agents.filter((a) => f._id.$in.includes(a._id))); });
   return seen;
@@ -26,7 +27,7 @@ function stubBoard(t, rows, agents, coins = []) {
 const board = async (me) => { const res = fakeRes(); await ctrl.leaderboard({ user: me }, res); return res; };
 const ME = { _id: 'me', name: 'Sara Ali Hassan' };
 
-test('leaderboard: competition ranking, masked names, real name for me, Dubai month', async (t) => {
+test('leaderboard: unique ranks, masked names, real name for me, Dubai month', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-31T21:00:00Z') }); // 1 Nov in Dubai
   const seen = stubBoard(t, [['a1', 5], ['a2', 5], ['me', 3], ['a3', 7], ['gone', 9]], [
     { _id: 'a1', name: 'Omar Rashid' }, { _id: 'a2', name: 'Aisha Khan' }, { _id: 'me', name: 'Sara Ali Hassan' }, { _id: 'a3', name: 'Lina' },
@@ -38,8 +39,9 @@ test('leaderboard: competition ranking, masked names, real name for me, Dubai mo
     me: { rank: 4, closed: 3, coins: 0, name: 'Sara Ali Hassan' },
     top: [
       { rank: 1, name: 'Lina', closed: 7, isMe: false },
-      { rank: 2, name: 'Aisha K.', closed: 5, isMe: false },
+      // Same closes and coins: still two ranks (older account first).
       { rank: 2, name: 'Omar R.', closed: 5, isMe: false },
+      { rank: 3, name: 'Aisha K.', closed: 5, isMe: false },
       { rank: 4, name: 'Sara Ali Hassan', closed: 3, coins: 0, isMe: true },
     ],
   });
@@ -50,35 +52,72 @@ test('leaderboard: competition ranking, masked names, real name for me, Dubai mo
     agent: { $ne: null },
     clawedBackAt: null, // a clawed-back lead is not a close
   });
+  // Each lead's close time is its first disbursal inside the month; the agent's reach time is the latest of those.
+  const cond = seen.pipeline[1].$project.closedAt.$min.$map.input.$filter.cond.$and;
+  assert.deepEqual(cond, [
+    { $eq: ['$$h.status', 'disbursed'] },
+    { $gte: ['$$h.changedAt', new Date('2026-10-31T20:00:00Z')] },
+    { $lt: ['$$h.changedAt', new Date('2026-11-30T20:00:00Z')] },
+  ]);
+  assert.deepEqual(seen.pipeline[2].$group, { _id: '$agent', closed: { $sum: 1 }, lastClosedAt: { $max: '$closedAt' } });
   // Inactive / non-agent users drop out through the User filter.
   assert.equal(seen.userFilter.role, 'agent');
   assert.equal(seen.userFilter.isActive, true);
 });
 
-test('leaderboard: ties list me first; top is capped at 10', async (t) => {
-  const others = Array.from({ length: 12 }, (_, i) => ({ _id: `a${i}`, name: `Agent ${String.fromCharCode(65 + i)}x` }));
+test('leaderboard: full ties never share a rank; every caller sees the same order; top is capped at 10', async (t) => {
+  const others = Array.from({ length: 12 }, (_, i) => ({ _id: `a${String(i).padStart(2, '0')}`, name: `Agent ${String.fromCharCode(65 + i)}x` }));
   stubBoard(t, [['me', 4], ...others.map((a) => [a._id, 4])], [...others, { _id: 'me', name: ME.name }]);
   const res = await board(ME);
   assert.equal(res.body.top.length, 10);
-  assert.deepEqual(res.body.top[0], { rank: 1, name: 'Sara Ali Hassan', closed: 4, coins: 0, isMe: true });
-  assert.deepEqual(res.body.top[1], { rank: 1, name: 'Agent A.', closed: 4, isMe: false });
-  assert.deepEqual(res.body.me, { rank: 1, closed: 4, coins: 0, name: 'Sara Ali Hassan' });
+  assert.deepEqual(res.body.top.map((r) => r.rank), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(res.body.top[0], { rank: 1, name: 'Agent A.', closed: 4, isMe: false });
+  // 'me' is the newest account here, so last of the 13 tied agents (not first just because it is the caller).
+  assert.deepEqual(res.body.me, { rank: 13, closed: 4, coins: 0, name: 'Sara Ali Hassan' });
+  const other = await board({ _id: 'a00', name: 'Agent Ax' });
+  assert.deepEqual(other.body.me.rank, 1);
+  assert.deepEqual(other.body.top.map((r) => r.rank), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+});
+
+test('leaderboard: same closes and coins -> whoever reached the count first this month ranks higher', async (t) => {
+  const early = new Date('2026-11-03T09:00:00Z');
+  const late = new Date('2026-11-09T09:00:00Z');
+  stubBoard(
+    t,
+    [['a1', 2, late], ['a2', 2, early], ['me', 2, late]],
+    [{ _id: 'a1', name: 'Omar Rashid' }, { _id: 'a2', name: 'Aisha Khan' }, { _id: 'me', name: ME.name }],
+    [['a1', 40], ['a2', 40], ['me', 40]],
+  );
+  const res = await board(ME);
+  assert.deepEqual(res.body.top.map((r) => [r.rank, r.name]), [
+    [1, 'Aisha K.'], // reached 2 closes first
+    [2, 'Omar R.'], // same time as me: older account
+    [3, 'Sara Ali Hassan'],
+  ]);
+  assert.equal(res.body.me.rank, 3);
 });
 
 test('leaderboard: no closes for me -> ranked after everyone with more; empty month -> #1 with nothing listed', async (t) => {
-  stubBoard(t, [['a1', 2], ['a2', 1]], [{ _id: 'a1', name: 'Omar Rashid' }, { _id: 'a2', name: 'Maya Sharma Khan' }]);
+  const seen = stubBoard(t, [['a1', 2], ['a2', 1]], [{ _id: 'a1', name: 'Omar Rashid' }, { _id: 'a2', name: 'Maya Sharma Khan' }]);
   let res = await board(ME);
   assert.deepEqual(res.body.me, { rank: 3, closed: 0, coins: 0, name: 'Sara Ali Hassan' });
   assert.deepEqual(res.body.top.map((r) => r.name), ['Omar R.', 'Maya K.']);
+  // Unlisted agents get their own rank too: older unlisted active agents go first.
+  assert.deepEqual(seen.countFilter, { role: 'agent', isActive: true, _id: { $lt: 'me', $nin: ['a1', 'a2'] } });
   t.mock.restoreAll();
   ctrl._clearLeaderboardCache();
   stubBoard(t, [], []);
   res = await board(ME);
   assert.deepEqual(res.body.me, { rank: 1, closed: 0, coins: 0, name: 'Sara Ali Hassan' });
   assert.deepEqual(res.body.top, []);
+  t.mock.restoreAll();
+  ctrl._clearLeaderboardCache();
+  stubBoard(t, [['a1', 2]], [{ _id: 'a1', name: 'Omar Rashid' }], [], 4); // 4 older agents with nothing yet
+  res = await board(ME);
+  assert.equal(res.body.me.rank, 6);
 });
 
-test('leaderboard: same closes -> more coins ranks first; coins alone rank the 0-close agents; full ties share', async (t) => {
+test('leaderboard: same closes -> more coins ranks first; coins alone rank the 0-close agents; full ties never share', async (t) => {
   const seen = stubBoard(
     t,
     [['a1', 1], ['a2', 1], ['a3', 1]],
@@ -94,8 +133,8 @@ test('leaderboard: same closes -> more coins ranks first; coins alone rank the 0
     [1, 'Hani M.', 1, undefined],
     [2, 'Mubashir I.', 1, undefined],
     [3, 'Hafiz Q.', 1, undefined],
-    [4, 'Yusuf A.', 0, undefined],
     [4, 'Zara N.', 0, undefined],
+    [5, 'Yusuf A.', 0, undefined],
     [6, 'Sara Ali Hassan', 0, 50],
   ]);
   assert.ok(res.body.top.filter((r) => !r.isMe).every((r) => !('coins' in r)));

@@ -421,10 +421,11 @@ exports.stats = async (req, res) => {
  * GET /api/leads/leaderboard  (agent)
  * Leads closed this Dubai month per active agent. Closed = status 'disbursed', counted by createdAt in the month
  * (same rule as the promotions disbursedCount; statusHistory is not written by the Excel import, so it can't date
- * the disbursal). Ties on leads closed go to the agent with more coins earned (lifetime, the number behind their level).
- * Competition ranking: rank = 1 + agents ahead (more closed, or as many closed and more coins); a full tie shares the rank.
- * Only agents with a close or a coin are listed; everyone else shares the rank after them. Coins are sent for the
- * caller only: other partners' coins stay private (they still decide the order).
+ * the disbursal). No two agents ever share a rank (user request 2026-12-14): one fixed order for every caller —
+ * more leads closed, then more coins earned (lifetime, the number behind their level), then whoever reached that
+ * count first this month (earlier latest close), then the older account. Rank = place in that order.
+ * Only agents with a close or a coin are listed; everyone else ranks after them, older account first. Coins are sent
+ * for the caller only: other partners' coins stay private (they still decide the order).
  * Other agents are shown as "First L."; the caller sees their own real name.
  */
 const LEADERBOARD_TTL_MS = 60 * 1000;
@@ -446,7 +447,35 @@ async function leaderboardEntries(month) {
         clawedBackAt: null, // a clawed-back lead is not a close
       },
     },
-    { $group: { _id: '$agent', closed: { $sum: 1 } } },
+    // When this lead was closed: its first disbursal inside the month.
+    {
+      $project: {
+        agent: 1,
+        closedAt: {
+          $min: {
+            $map: {
+              input: {
+                $filter: {
+                  input: '$statusHistory',
+                  as: 'h',
+                  cond: {
+                    $and: [
+                      { $eq: ['$$h.status', 'disbursed'] },
+                      { $gte: ['$$h.changedAt', month.start] },
+                      { $lt: ['$$h.changedAt', month.end] },
+                    ],
+                  },
+                },
+              },
+              as: 'h',
+              in: '$$h.changedAt',
+            },
+          },
+        },
+      },
+    },
+    // lastClosedAt = when the agent reached their count (their latest close); earlier wins a tie.
+    { $group: { _id: '$agent', closed: { $sum: 1 }, lastClosedAt: { $max: '$closedAt' } } },
   ]);
   const coinRows = await CoinTransaction.aggregate([
     { $match: EARNED_COINS_MATCH },
@@ -456,11 +485,18 @@ async function leaderboardEntries(month) {
   const agents = ids.length
     ? await User.find({ _id: { $in: ids }, role: 'agent', isActive: true }).select('name').lean()
     : [];
-  const closedBy = new Map(rows.map((r) => [String(r._id), r.closed]));
+  const closedBy = new Map(rows.map((r) => [String(r._id), r]));
   const coinsBy = new Map(coinRows.map((r) => [String(r._id), r.coins]));
+  const reachedAt = (e) => (e.lastClosedAt ? new Date(e.lastClosedAt).getTime() : Infinity);
   const entries = agents
-    .map((a) => ({ id: String(a._id), name: a.name, closed: closedBy.get(String(a._id)) || 0, coins: coinsBy.get(String(a._id)) || 0 }))
-    .filter((e) => e.closed > 0 || e.coins > 0);
+    .map((a) => {
+      const id = String(a._id);
+      const c = closedBy.get(id);
+      return { id, name: a.name, closed: (c && c.closed) || 0, coins: coinsBy.get(id) || 0, lastClosedAt: (c && c.lastClosedAt) || null };
+    })
+    .filter((e) => e.closed > 0 || e.coins > 0)
+    // One order for every caller, never a tie: the ids are unique (ObjectId hex sorts oldest account first).
+    .sort((a, b) => b.closed - a.closed || b.coins - a.coins || reachedAt(a) - reachedAt(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   leaderboardCache = { key: month.key, at: t, entries };
   return entries;
 }
@@ -469,22 +505,25 @@ exports.leaderboard = async (req, res) => {
   try {
     const month = dubaiMonthRange(new Date());
     const meId = String(req.user._id);
-    // Copy: the cached list is shared and the tie order below depends on the caller.
-    const entries = [...(await leaderboardEntries(month))];
-    const mine = entries.find((e) => e.id === meId) || { closed: 0, coins: 0 };
-    const rankOf = (r) => 1 + entries.filter((e) => e.closed > r.closed || (e.closed === r.closed && e.coins > r.coins)).length;
-    // Full ties: the caller first, then by name.
-    entries.sort(
-      (a, b) =>
-        b.closed - a.closed ||
-        b.coins - a.coins ||
-        (a.id === meId ? -1 : b.id === meId ? 1 : String(a.name).localeCompare(String(b.name))),
-    );
+    const entries = await leaderboardEntries(month); // already in rank order; shared, so read only
+    const myIndex = entries.findIndex((e) => e.id === meId);
+    const mine = myIndex >= 0 ? entries[myIndex] : { closed: 0, coins: 0 };
+    // Not listed (no close, no coin): after everyone listed, then by account age among the other unlisted agents.
+    const myRank =
+      myIndex >= 0
+        ? myIndex + 1
+        : entries.length +
+          1 +
+          (await User.countDocuments({
+            role: 'agent',
+            isActive: true,
+            _id: { $lt: req.user._id, $nin: entries.map((e) => e.id) },
+          }));
     res.json({
       month: month.key,
-      me: { rank: rankOf(mine), closed: mine.closed, coins: mine.coins, name: displayName(req.user.name) },
-      top: entries.slice(0, 10).map((e) => ({
-        rank: rankOf(e),
+      me: { rank: myRank, closed: mine.closed, coins: mine.coins, name: displayName(req.user.name) },
+      top: entries.slice(0, 10).map((e, i) => ({
+        rank: i + 1,
         name: e.id === meId ? displayName(req.user.name) : maskName(e.name),
         closed: e.closed,
         ...(e.id === meId ? { coins: e.coins } : {}),

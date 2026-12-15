@@ -63,6 +63,8 @@ const sanitizeFull = (user) => ({
   bankDetails: user.bankDetails,
   emiratesId: user.emiratesId,
   uaepassSub: user.uaepassSub,
+  // UAE PASS titleEN (Mr, Ms…); null when the account never signed in with UAE PASS or UAE PASS sent none.
+  uaepassTitle: user.uaepassTitle || null,
   hasPassword: !!user.password,
   canViewPayouts: user.canViewPayouts,
 });
@@ -82,7 +84,7 @@ exports.registerAgent = async (req, res) => {
     const { name, email, password, phone, referralCode, superAgentCode, phoneVerifyToken } = req.body;
     const resolved = resolveUaepassFields(req.body, process.env.JWT_SECRET);
     if (resolved.error) return res.status(400).json({ message: resolved.error });
-    const { emiratesId, uaepassSub, uaepassUuid } = resolved;
+    const { emiratesId, uaepassSub, uaepassUuid, uaepassTitle } = resolved;
     if (!email || !password || !name) {
       return res.status(400).json({ message: 'Name, email, and password are required' });
     }
@@ -146,6 +148,7 @@ exports.registerAgent = async (req, res) => {
       ...(emiratesId   ? { emiratesId }   : {}),
       ...(uaepassSub   ? { uaepassSub }   : {}),
       ...(uaepassUuid  ? { uaepassUuid }  : {}),
+      ...(uaepassTitle ? { uaepassTitle } : {}),
     });
 
     const verifyUrl = `${process.env.CLIENT_URL || 'http://localhost:5173'}/verify-email?token=${verifyToken}`;
@@ -257,7 +260,7 @@ exports.registerAgency = async (req, res) => {
     // UAE PASS id and Emirates ID.
     const resolved = resolveVerifiedUaepass(req.body, process.env.JWT_SECRET);
     if (resolved.error) return res.status(400).json({ message: resolved.error });
-    const { emiratesId, uaepassSub, uaepassUuid } = resolved;
+    const { emiratesId, uaepassSub, uaepassUuid, uaepassTitle } = resolved;
     if (!email || !password || (!isSuperAgent && !companyName)) {
       return res.status(400).json({ message: isSuperAgent ? 'Name, email, and password are required' : 'Company name, email, and password are required' });
     }
@@ -301,6 +304,7 @@ exports.registerAgency = async (req, res) => {
       location: city,
       ...(uaepassSub ? { uaepassSub } : {}),
       ...(uaepassUuid ? { uaepassUuid } : {}),
+      ...(uaepassTitle ? { uaepassTitle } : {}),
       role: isSuperAgent ? 'agent' : 'agency',
       ...(isSuperAgent
         ? { isSuperAgent: true, superAgentCode: await generateSuperAgentCode(), referralCode: await generateUniqueReferralCode() }

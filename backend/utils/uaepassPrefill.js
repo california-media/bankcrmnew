@@ -15,6 +15,7 @@ function resolveUaepassFields(body, secret) {
       return {
         uaepassSub: decoded.sub,
         ...(decoded.uuid ? { uaepassUuid: decoded.uuid } : {}),
+        ...(decoded.title ? { uaepassTitle: decoded.title } : {}),
         emiratesId: decoded.emiratesId || body.emiratesId,
       };
     } catch (e) {

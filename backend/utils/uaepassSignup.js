@@ -12,13 +12,15 @@ function accountStateOf(query) {
  * The prefill claims for a new UAE PASS user, or null when the agent account is created straight away
  * (an agent sign-up where UAE PASS returned an email).
  */
-function signupPrefill(payload, { name, phone, emiratesId, nationality, sub, uuid, email }) {
+function signupPrefill(payload, { name, phone, emiratesId, nationality, sub, uuid, email, title }) {
   const superAgent = !!payload && payload.account === 'super_agent';
   if (email && !superAgent) return null;
   return {
     name, phone, emiratesId, nationality, sub,
     // The UAE PASS UUID, stored with the new account (UAE PASS assessment checklist, 2026-12-08).
     ...(uuid ? { uuid } : {}),
+    // UAE PASS titleEN (Mr, Ms…), stored with the new account and shown on the profile (2026-12-15).
+    ...(title ? { title } : {}),
     ...(superAgent ? { ...(email ? { email } : {}), account: 'super_agent' } : {}),
     _uaepass: true,
   };

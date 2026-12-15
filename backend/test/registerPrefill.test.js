@@ -16,6 +16,13 @@ test('valid prefill gives the UAE PASS UUID too, when the token carries one', ()
   const t = sign({ sub: 'S1', uuid: 'U1', emiratesId: '784-1', _uaepass: true });
   assert.deepStrictEqual(resolveUaepassFields({ uaepassPrefill: t }, SECRET), { uaepassSub: 'S1', uaepassUuid: 'U1', emiratesId: '784-1' });
 });
+test('valid prefill gives the UAE PASS title too, when the token carries one; a raw body title is ignored', () => {
+  const t = sign({ sub: 'S1', title: 'Ms', _uaepass: true });
+  assert.strictEqual(resolveUaepassFields({ uaepassPrefill: t }, SECRET).uaepassTitle, 'Ms');
+  const plain = sign({ sub: 'S1', _uaepass: true });
+  assert.strictEqual(resolveUaepassFields({ uaepassPrefill: plain, uaepassTitle: 'RAW' }, SECRET).uaepassTitle, undefined);
+  assert.strictEqual(resolveUaepassFields({ uaepassTitle: 'RAW' }, SECRET).uaepassTitle, undefined);
+});
 test('a raw uaepassUuid in the body is never used', () => {
   const t = sign({ sub: 'S1', _uaepass: true });
   assert.strictEqual(resolveUaepassFields({ uaepassPrefill: t, uaepassUuid: 'RAW' }, SECRET).uaepassUuid, undefined);

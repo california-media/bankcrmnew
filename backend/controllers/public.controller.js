@@ -426,7 +426,7 @@ exports.getPublicCardProducts = async (req, res) => {
       ? { isActive: true, referralVisible: true }
       : { isActive: true, websiteVisible: { $ne: false } };
     const cards = await CardProduct.find(filter)
-      .populate({ path: 'bank', select: 'name isActive' })
+      .populate({ path: 'bank', select: 'name code isActive' })
       .populate({ path: 'cashbackCategories.category', select: 'name' })
       .select('name cardType cardTypes cardImage commissionBrackets bank benefits feesEligibility keyFeatures additionalBenefits cashbackCategories rewardBadges redirectUrl redirectActive referralVisible rate kfsUrl tncUrl feeTooltip rateTooltip salaryTooltip transferTooltip salaryTransfer feeNotes')
       .lean();

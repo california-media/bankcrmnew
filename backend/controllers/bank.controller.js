@@ -1,6 +1,10 @@
 const Bank = require('../models/Bank');
 const { getFilename, deleteFromS3 } = require('../middleware/upload.middleware');
 const { resolveAgencyId } = require('../middleware/auth.middleware');
+const { isValidBankCode, uniqueBankCode, bankCodeTaken } = require('../utils/bankCode');
+
+const BAD_CODE = 'Bank code must be 2-12 letters or numbers (no spaces)';
+const TAKEN_CODE = 'Another bank already uses this code';
 
 const deleteLogo = (filename) => deleteFromS3('bank-logos', filename);
 
@@ -41,8 +45,15 @@ exports.create = async (req, res) => {
     const dupe = await Bank.findOne({ name });
     if (dupe) return res.status(409).json({ message: 'A bank with this name already exists' });
 
+    // Empty code: the model makes one from the name.
+    const cleanCode = String(code || '').trim();
+    if (cleanCode) {
+      if (!isValidBankCode(cleanCode)) return res.status(400).json({ message: BAD_CODE });
+      if (await bankCodeTaken(Bank, cleanCode)) return res.status(409).json({ message: TAKEN_CODE });
+    }
+
     const bank = await Bank.create({
-      name, code, description,
+      name, code: cleanCode || undefined, description,
       hasSpend: hasSpend === 'true' || hasSpend === true,
       ...(hasCpv !== undefined && { hasCpv: hasCpv === 'true' || hasCpv === true }),
       ...(hasActivation !== undefined && { hasActivation: hasActivation === 'true' || hasActivation === true }),
@@ -60,7 +71,20 @@ exports.update = async (req, res) => {
     const { name, code, description, isActive, hasSpend, hasCpv, hasActivation } = req.body;
     const update = {};
     if (name !== undefined) update.name = name;
-    if (code !== undefined) update.code = code;
+    // Renaming keeps the code (links already sent use it). Only a changed code is checked;
+    // an emptied code is made again from the name.
+    if (code !== undefined) {
+      const existing = await Bank.findById(req.params.id, 'name code');
+      if (!existing) return res.status(404).json({ message: 'Bank not found' });
+      const cleanCode = String(code || '').trim();
+      if (!cleanCode) {
+        update.code = await uniqueBankCode(Bank, name !== undefined ? name : existing.name, existing._id);
+      } else if (cleanCode !== existing.code) {
+        if (!isValidBankCode(cleanCode)) return res.status(400).json({ message: BAD_CODE });
+        if (await bankCodeTaken(Bank, cleanCode, existing._id)) return res.status(409).json({ message: TAKEN_CODE });
+        update.code = cleanCode;
+      }
+    }
     if (description !== undefined) update.description = description;
     if (isActive !== undefined) update.isActive = isActive;
     if (hasSpend !== undefined) update.hasSpend = hasSpend === 'true' || hasSpend === true;

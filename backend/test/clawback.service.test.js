@@ -28,6 +28,17 @@ test('latestApprovalAt: latest approved entry, null when none', () => {
   assert.equal(s.latestApprovalAt({}), null);
 });
 
+test('latestApprovalAt: an approval put back by Undo Rejection does not restart the period', () => {
+  const lead = {
+    statusHistory: [
+      approvedAt('2026-10-01T06:00:00Z'),
+      { status: 'rejected', changedAt: new Date('2026-12-20T06:00:00Z') },
+      { ...approvedAt('2026-12-22T06:00:00Z'), restored: true },
+    ],
+  };
+  assert.equal(s.latestApprovalAt(lead).toISOString(), '2026-10-01T06:00:00.000Z');
+});
+
 test('clawbackWindow: last allowed day is approval Dubai day + period, compared in Dubai days', () => {
   const lead = { ...card, statusHistory: [approvedAt('2026-10-01T06:00:00Z')] };
   const inside = s.clawbackWindow(lead, { clawbackDays: 30 }, new Date('2026-10-31T19:30:00Z'));

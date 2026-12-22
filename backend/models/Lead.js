@@ -206,6 +206,8 @@ const leadSchema = new mongoose.Schema(
         note: { type: String, trim: true },
         changedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
         changedAt: { type: Date, default: Date.now },
+        // true on an approval put back by Undo Rejection (not a new approval)
+        restored: { type: Boolean },
         _id: false,
       },
     ],

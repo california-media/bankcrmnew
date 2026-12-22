@@ -858,6 +858,92 @@ exports.undoApproval = async (req, res) => {
 };
 
 /**
+ * PATCH /api/leads/:id/undo-rejection  (admin, agency)
+ * Reverts a lead that was rejected by mistake back to the stage it was in
+ * before the (latest) rejection. A lead that was approved before goes back to
+ * approved with its commission locked again, as approval does; an earlier stage
+ * shows the expected figures again, as a fresh lead does.
+ */
+exports.undoRejection = async (req, res) => {
+  try {
+    const lead = await Lead.findById(req.params.id);
+    if (!lead) return res.status(404).json({ message: 'Lead not found' });
+
+    if (req.user.role === 'agency' && String(lead.agency) !== String(req.user._id)) {
+      return res.status(403).json({ message: 'This lead is not assigned to you' });
+    }
+    if (isClawedBack(lead)) return res.status(400).json({ message: CLAWED_BACK_MESSAGE });
+    if (lead.status !== 'rejected') {
+      return res.status(400).json({ message: 'Only rejected leads can be moved back' });
+    }
+    // Rejection zeroes the commission statuses but not the record of money that
+    // already moved; putting the lead back would let it be paid a second time.
+    if (
+      lead.commissionPaidAt ||
+      lead.agencyOverridePaidAt ||
+      lead.payoutHistory?.length ||
+      (lead.agencyPaymentStatus && lead.agencyPaymentStatus !== 'pending')
+    ) {
+      return res.status(400).json({ message: 'Payment has already been processed for this lead, so the rejection cannot be undone' });
+    }
+
+    // Stage before the (latest) rejection. History only records changes made
+    // after submit, so a rejection with nothing before it came from "submitted".
+    // It also logs milestone and label events (cpv_done, employee_status, ...): skip those.
+    const history = (lead.statusHistory || []).filter((h) => Lead.STATUSES.includes(h.status));
+    let lastRejected = -1;
+    history.forEach((h, i) => { if (h.status === 'rejected') lastRejected = i; });
+    const prev = lastRejected > 0 ? history[lastRejected - 1].status : 'submitted';
+    const target = ['submitted', 'under_review', 'assigned', 'approved'].includes(prev) ? prev : 'submitted';
+
+    lead.status = target;
+    lead.statusHistory.push({
+      status: target,
+      note: `Rejection undone${req.body?.note ? `: ${String(req.body.note).trim()}` : ''}`,
+      changedBy: req.user._id,
+      changedAt: new Date(),
+      // A put-back approval: the clawback period still runs from the real approval date.
+      ...(target === 'approved' ? { restored: true } : {}),
+    });
+
+    if (target === 'approved') {
+      await commissionService.recalcOnStatusChange(lead);
+      await applyFinalStatusLabel(lead, 'approved');
+    } else {
+      const { receivable, payable } = await commissionService.resolveCommissions(lead);
+      lead.grossCommission = receivable;
+      lead.commission = payable;
+      // The auto-applied "Rejected" label (or none, if it had been cleared) no longer applies
+      const current = lead.employeeStatus ? await EmployeeStatus.findById(lead.employeeStatus).select('label') : null;
+      // Looked up even when switched off in settings, like the final-status labels.
+      if (!current || /^rejected$/i.test(current.label)) {
+        const lbl = await EmployeeStatus.findOne({ label: /^new lead$/i, statusType: 'lead_label' }, null, { sort: { isActive: -1 } });
+        lead.employeeStatus = lbl ? lbl._id : undefined;
+      }
+    }
+    await lead.save();
+
+    const populated = await lead.populate(POPULATE_FIELDS);
+    try {
+      const adminIds = await getAdminIds();
+      await createAndEmit(
+        [...adminIds, String(populated.agency?._id || populated.agency), String(populated.agent?._id || populated.agent)],
+        {
+          type: 'status_changed',
+          title: 'Rejection Reverted',
+          body: `${lead.customerName} — moved back to ${formatStatus(target)}`,
+          lead: lead._id,
+        },
+        req.user._id,
+      );
+    } catch (_) {}
+    res.json(populated);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+/**
  * PATCH /api/leads/:id/loan-amount  (agency)
  * Agency can edit the loan amount before the lead is approved.
  */

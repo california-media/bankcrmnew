@@ -25,7 +25,8 @@ const clawbackPeriodDays = (card) => card?.clawbackDays || card?.clawbackMonths 
 const latestApprovalAt = (lead) => {
   let latest = null;
   for (const h of lead?.statusHistory || []) {
-    if (h.status !== 'approved' || !h.changedAt) continue;
+    // An approval put back by Undo Rejection keeps the original date.
+    if (h.status !== 'approved' || !h.changedAt || h.restored) continue;
     const at = new Date(h.changedAt);
     if (!latest || at > latest) latest = at;
   }

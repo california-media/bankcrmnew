@@ -9,6 +9,17 @@ const POPULATE = [
   { path: 'agency', select: 'name email' },
 ];
 
+// Admin form "Bank Product Info", "Fees & Charges" and "Source" fields, saved as sent.
+// They were left out of create/update, so edits to them were silently dropped.
+const DETAIL_FIELDS = ['rateMin', 'rateMax', 'rateType', 'tenureMaxMonths', 'maxAmountNum', 'maxAmountNote', 'tags', 'processingFee', 'earlySettlement', 'lateFee', 'disclosedNote', 'source', 'sourceLabel'];
+const pickDetails = (body) => {
+  const out = {};
+  for (const k of DETAIL_FIELDS) if (body[k] !== undefined) out[k] = body[k];
+  // rateBasis is a fixed list: an empty pick means "not set", not an invalid value.
+  if (body.rateBasis !== undefined) out.rateBasis = body.rateBasis || undefined;
+  return out;
+};
+
 const images = productImageHandlers(LoanProduct, 'loan-images', POPULATE, 'Loan product not found');
 exports.uploadImage = images.uploadImage;
 exports.removeImage = images.removeImage;
@@ -45,7 +56,7 @@ exports.create = async (req, res) => {
     }
 
     const { benefits, feesEligibility, redirectUrl, redirectActive, referralVisible } = req.body;
-    const loan = await LoanProduct.create({ name, loanCategory, loanType: loanType || undefined, salaryTransferRequired: typeof salaryTransferRequired === 'boolean' ? salaryTransferRequired : null, bank, agency: agency || undefined, assignedAgencies: assignedAgencies || [], commissionBrackets: commissionBrackets || [], benefits: benefits || '', feesEligibility: feesEligibility || '', isActive, agentVisible, sendConsent, websiteVisible, interestRateRange, minSalary, maxLoanAmount, maxTenure, keyNotes, minTurnover, collateralRequired, minPosHistoryMonths, redirectUrl: redirectUrl || '', redirectActive: !!redirectActive, referralVisible: !!referralVisible });
+    const loan = await LoanProduct.create({ name, loanCategory, loanType: loanType || undefined, salaryTransferRequired: typeof salaryTransferRequired === 'boolean' ? salaryTransferRequired : null, bank, agency: agency || undefined, assignedAgencies: assignedAgencies || [], commissionBrackets: commissionBrackets || [], benefits: benefits || '', feesEligibility: feesEligibility || '', isActive, agentVisible, sendConsent, websiteVisible, interestRateRange, minSalary, maxLoanAmount, maxTenure, keyNotes, minTurnover, collateralRequired, minPosHistoryMonths, redirectUrl: redirectUrl || '', redirectActive: !!redirectActive, referralVisible: !!referralVisible, ...pickDetails(req.body) });
     notifyWebsiteProductsChanged();
     const populated = await loan.populate(POPULATE);
     res.status(201).json(populated);
@@ -95,6 +106,7 @@ exports.update = async (req, res) => {
     if (redirectUrl !== undefined) update.redirectUrl = redirectUrl || '';
     if (redirectActive !== undefined) update.redirectActive = !!redirectActive;
     if (referralVisible !== undefined) update.referralVisible = !!referralVisible;
+    Object.assign(update, pickDetails(req.body));
 
     const loan = await LoanProduct.findByIdAndUpdate(req.params.id, update, { new: true, runValidators: true })
       .populate(POPULATE);

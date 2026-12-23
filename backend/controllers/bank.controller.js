@@ -39,7 +39,7 @@ exports.list = async (req, res) => {
 
 exports.create = async (req, res) => {
   try {
-    const { name, code, description, hasSpend, hasCpv, hasActivation } = req.body;
+    const { name, code, description, isActive, hasSpend, hasCpv, hasActivation } = req.body;
     if (!name) return res.status(400).json({ message: 'Bank name is required' });
 
     const dupe = await Bank.findOne({ name });
@@ -55,6 +55,8 @@ exports.create = async (req, res) => {
     const bank = await Bank.create({
       name, code: cleanCode || undefined, description,
       hasSpend: hasSpend === 'true' || hasSpend === true,
+      // The form's Status switch; left out, the model default (active) applies.
+      ...(isActive !== undefined && { isActive: isActive === 'true' || isActive === true }),
       ...(hasCpv !== undefined && { hasCpv: hasCpv === 'true' || hasCpv === true }),
       ...(hasActivation !== undefined && { hasActivation: hasActivation === 'true' || hasActivation === true }),
       logo: req.file ? getFilename(req.file) : undefined,

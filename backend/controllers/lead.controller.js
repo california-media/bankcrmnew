@@ -378,6 +378,8 @@ exports.stats = async (req, res) => {
       .filter((l) => l.commissionStatus === 'pending' || l.commissionStatus === 'payable')
       .reduce((s, l) => s + (l.commission || 0), 0);
 
+    const expectedEarnings = commissionService.expectedEarnings(leads);
+
     const thisMonthLeads = leads.filter((l) => new Date(l.createdAt) >= monthStart);
     const thisMonthSubmitted = thisMonthLeads.filter((l) => l.status !== 'draft').length;
     const isApprovedLead = (l) => (l.status === 'approved' || l.status === 'disbursed') && !l.clawedBackAt;
@@ -405,7 +407,7 @@ exports.stats = async (req, res) => {
       total, active, drafts, submitted, underReview, assigned,
       approved, rejected, pending, disbursed,
       cpvDone: cpvDoneCount, activateDone: activateDoneCount,
-      paidEarnings, pendingEarnings,
+      paidEarnings, pendingEarnings, expectedEarnings,
       thisMonth: { submitted: thisMonthSubmitted, approved: thisMonthApproved, paid: thisMonthPaid, earned: thisMonthEarned },
       needConsent,
       approvalRate,

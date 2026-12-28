@@ -193,6 +193,18 @@ async function recalcOnStatusChange(lead) {
   return lead;
 }
 
+// Open leads: sent in, not approved or rejected yet. Their commission is the
+// estimate worked out at submit time; at approval it moves to "pending".
+const EXPECTED_STATUSES = ['submitted', 'under_review', 'assigned'];
+const isExpectedLead = (l) =>
+  EXPECTED_STATUSES.includes(l.status) && (l.commissionStatus || 'none') === 'none' && !isClawedBack(l);
+
+/** What an agent would earn if every open lead got approved. */
+function expectedEarnings(leads) {
+  const sum = leads.filter(isExpectedLead).reduce((s, l) => s + (l.commission || 0), 0);
+  return Math.round(sum * 100) / 100;
+}
+
 async function getAgentLedger(agentId) {
   const leads = await Lead.find({ agent: agentId, commissionStatus: { $ne: 'none' } })
     .populate('bank', 'name code')
@@ -201,6 +213,10 @@ async function getAgentLedger(agentId) {
     .populate('loanProduct', 'name loanCategory')
     .populate('accountProduct', 'name accountCategory')
     .sort({ updatedAt: -1 });
+  // Not approved yet, so not in the ledger rows above: only their total is sent.
+  const openLeads = await Lead.find({ agent: agentId, status: { $in: EXPECTED_STATUSES } })
+    .select('status commission commissionStatus clawedBackAt')
+    .lean();
 
   const sumBy = (s) =>
     leads.filter((l) => l.commissionStatus === s).reduce((acc, l) => acc + (l.commission || 0), 0);
@@ -218,6 +234,7 @@ async function getAgentLedger(agentId) {
     .reduce((acc, l) => acc + (l.holdAmount || 0), 0);
 
   return {
+    expected: expectedEarnings(openLeads),
     pending: sumBy('pending'),
     payable: sumBy('payable'),
     paid: paidActual,
@@ -258,6 +275,7 @@ module.exports = {
   resolveCommissions,
   resolveGrossCommission,
   recalcOnStatusChange,
+  expectedEarnings,
   getAgentLedger,
   getMonthlyBonus,
 };

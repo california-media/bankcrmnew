@@ -1,6 +1,6 @@
 const router = require('express').Router();
 const ctrl = require('../controllers/admin.controller');
-const { protect, requireRole } = require('../middleware/auth.middleware');
+const { protect, requireRole, requireSuperAdmin } = require('../middleware/auth.middleware');
 
 router.use(protect, requireRole('admin'));
 
@@ -12,6 +12,7 @@ router.get('/overview', ctrl.overview);
 router.post('/agents', ctrl.createAgent);
 router.patch('/agents/:id', ctrl.updateAgent);
 router.patch('/agents/:id/toggle-active', ctrl.toggleAgentActive);
+router.patch('/agents/:id/make-super-agent', requireSuperAdmin, ctrl.makeSuperAgent);
 router.patch('/agents/:id/reset-password', ctrl.resetAgentPassword);
 router.patch('/agents/:id/bank-docs/verify', ctrl.verifyBankDocs);
 router.delete('/agents/:id', ctrl.deleteAgent);

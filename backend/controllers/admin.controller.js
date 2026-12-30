@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const User = require('../models/User');
 const Lead = require('../models/Lead');
 const { generateReferralCode } = require('../utils/token');
@@ -5,10 +6,14 @@ const PayoutCorrection = require('../models/PayoutCorrection');
 const SmallAgencyRate = require('../models/SmallAgencyRate');
 const SmallAgencySlab = require('../models/SmallAgencySlab');
 const SlabBonusPayout = require('../models/SlabBonusPayout');
-const { releaseSubAgents, bringBackSubAgents, forgetReturnTo } = require('../utils/superAgent');
+const {
+  releaseSubAgents, bringBackSubAgents, forgetReturnTo, generateSuperAgentCode, superAgentBlockReason, movableInvites,
+} = require('../utils/superAgent');
 const { createAndEmit } = require('../utils/notify');
 const { sendPartnerWelcome } = require('../services/partnerWelcome.service');
 const { stillPaid } = require('../services/commission.service');
+
+const CHANGED_MESSAGE = 'This agent was changed at the same moment. Please reload the page and try again.';
 
 // A clawed-back lead keeps status 'approved'/'disbursed' but no longer counts as one.
 // Aggregation form: true when clawedBackAt is missing or null.
@@ -194,6 +199,8 @@ exports.getAgent = async (req, res) => {
       .select('-password -inviteToken -inviteTokenExpires')
       .populate('referredBy', 'name email referralCode')
       .populate('superAgent', 'name companyName email superAgentCode isSmallAgency')
+      .select('+superAgentMadeBy')
+      .populate('superAgentMadeBy', 'name email')
       .populate('bankDetails.verifiedBy', 'name email');
     if (!agent) return res.status(404).json({ message: 'Agent not found' });
 
@@ -215,7 +222,11 @@ exports.getAgent = async (req, res) => {
       pending: leads.filter((l) => ['submitted', 'under_review', 'assigned'].includes(l.status)).length,
     };
 
-    res.json({ agent, stats, subAgents, leads: leads.slice(0, 20) });
+    // For "Make Super Agent".
+    const superAgentBlock = superAgentBlockReason(agent);
+    const invitedCount = superAgentBlock ? 0 : await User.countDocuments(movableInvites(agent._id));
+
+    res.json({ agent, stats, subAgents, leads: leads.slice(0, 20), superAgentBlock, invitedCount });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -292,6 +303,8 @@ exports.updateAgent = async (req, res) => {
         const sa = await User.findOne({ superAgentCode: String(superAgentCode).trim().toUpperCase(), isSuperAgent: true, isActive: true });
         if (!sa) return res.status(400).json({ message: 'Invalid or inactive super agent or small agency code' });
         agent.superAgent = sa._id;
+        // Not when another admin made this agent a super agent since it was loaded.
+        agent.$where = { isSuperAgent: { $ne: true } };
       }
     }
     // A lead of an agent under both would have two partners to pay.
@@ -324,6 +337,64 @@ exports.updateAgent = async (req, res) => {
     }
     await agent.save();
     res.json({ user: sanitizeAgent(agent) });
+  } catch (err) {
+    if (err instanceof mongoose.Error.DocumentNotFoundError) return res.status(409).json({ message: CHANGED_MESSAGE });
+    res.status(500).json({ message: err.message });
+  }
+};
+
+/**
+ * PATCH /api/admin/agents/:id/make-super-agent  (admin)
+ * Body: { moveInvited?: true } (also move the agents this one invited, see movableInvites)
+ * Leads already sent keep the normal agent amount and the partner they were sent
+ * under; the SA Differ counts from the next lead on.
+ * Response: { superAgentCode, movedCount }
+ */
+exports.makeSuperAgent = async (req, res) => {
+  try {
+    const agent = await User.findOne({ _id: req.params.id, role: 'agent' });
+    if (!agent) return res.status(404).json({ message: 'Agent not found' });
+    const blocked = superAgentBlockReason(agent);
+    if (blocked) return res.status(400).json({ message: blocked });
+
+    // No lead is written: the ones already sent are listed on the agent, see
+    // User.leadsBeforeSuperAgent. A draft is not sent yet, so it is a new lead.
+    const sent = await Lead.find({ agent: agent._id, status: { $ne: 'draft' } }).select('_id').lean();
+    const superAgentCode = await generateSuperAgentCode();
+    // Only while the agent is still as checked above.
+    const updated = await User.findOneAndUpdate(
+      { _id: agent._id, role: 'agent', isSuperAgent: { $ne: true }, isActive: true, agency: null },
+      {
+        $set: {
+          isSuperAgent: true, superAgentCode, superAgentSince: new Date(), superAgentMadeBy: req.user._id,
+          leadsBeforeSuperAgent: sent.map((l) => l._id), superAgent: null, returnToSmallAgency: null,
+        },
+      },
+      { new: true }
+    );
+    if (!updated) return res.status(409).json({ message: CHANGED_MESSAGE });
+
+    const invited = req.body?.moveInvited === true ? await User.find(movableInvites(agent._id)).select('_id').lean() : [];
+    let movedIds = [];
+    if (invited.length) {
+      const ids = { _id: { $in: invited.map((u) => u._id) } };
+      await User.updateMany({ ...movableInvites(agent._id), ...ids }, { $set: { superAgent: agent._id } });
+      // Switched off or deleted meanwhile: nobody stays under an account that is off.
+      if (!(await User.exists({ _id: agent._id, isActive: true }))) await releaseSubAgents(agent._id);
+      movedIds = (await User.find({ ...ids, superAgent: agent._id }).select('_id').lean()).map((u) => u._id);
+      await createAndEmit(movedIds, {
+        type: 'announcement',
+        title: `${agent.name || 'Your inviter'} is now your super agent`,
+        body: `You are now an agent of ${agent.name || 'the person who invited you'}. What you earn on your leads stays the same.`,
+      }, req.user._id).catch(() => {});
+    }
+    await createAndEmit([agent._id], {
+      type: 'announcement',
+      title: 'You are now a super agent',
+      body: `Your super agent code is ${superAgentCode}. Share it with your agents so they can join you. Leads you already sent keep their amount. Sign in again to see your new pages.`,
+    }, req.user._id).catch(() => {});
+
+    res.json({ superAgentCode, movedCount: movedIds.length });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -383,9 +454,10 @@ exports.toggleAgentActive = async (req, res) => {
     await agent.save();
     if (approvedNow && agent.isSuperAgent) sendPartnerWelcome(agent).catch(() => {});
     // Deactivated super agent: sub-agents go straight to MySilah from now on
-    // (leads already submitted keep their super agent, see Lead.superAgent).
+    // (leads already submitted keep their super agent, see Lead.superAgent). Done for
+    // every agent: another admin can have made this one a super agent just now.
     if (agent.isSmallAgency) await switchSmallAgency(agent, req.user._id);
-    else if (!agent.isActive && agent.isSuperAgent) await releaseSubAgents(agent._id);
+    else if (!agent.isActive) await releaseSubAgents(agent._id);
     res.json({ user: sanitizeAgent(agent) });
   } catch (err) {
     res.status(500).json({ message: err.message });

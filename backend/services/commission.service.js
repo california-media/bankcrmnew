@@ -33,7 +33,8 @@ function salaryBelowCardMinimum(brackets, salary) {
 //   to a 'referral'-model agency — that agency earns the per-product
 //   agencyOverride on top of the agent's own payout.
 // - saSelf: a super agent submitting their own lead (no middleman) — on
-//   version 2+ leads they earn payable + the SA Differ.
+//   version 2+ leads they earn payable + the SA Differ. Not on a lead they sent
+//   before an admin made them a super agent (User.leadsBeforeSuperAgent).
 // - selfReferral: true only when the lead's own submitter IS a 'referral'-
 //   model agency (submitting its own lead directly) — that agency earns the
 //   full receivable amount instead of the bracket's agent-facing payable.
@@ -43,9 +44,12 @@ async function resolveSubmitterContext(lead) {
   // override ("SA Differ") on top of the sub-agent's own payout, whatever
   // state the super agent's account is in now.
   if (lead.superAgent) return { overrideAgency: lead.superAgent, selfReferral: false, saSelf: false };
-  const submitter = await User.findById(lead.agent).select('role agency agencyCommissionModel isSuperAgent').lean();
+  const submitter = await User.findById(lead.agent).select('role agency agencyCommissionModel isSuperAgent superAgentSince').lean();
   if (!submitter) return { overrideAgency: null, selfReferral: false, saSelf: false };
-  if (submitter.role === 'agent' && submitter.isSuperAgent) return { overrideAgency: null, selfReferral: false, saSelf: true };
+  if (submitter.role === 'agent' && submitter.isSuperAgent) {
+    const wasNormalAgent = !!submitter.superAgentSince && !!lead._id && await User.exists({ _id: lead.agent, leadsBeforeSuperAgent: lead._id });
+    return { overrideAgency: null, selfReferral: false, saSelf: !wasNormalAgent };
+  }
   if (submitter.role === 'agency') {
     return { overrideAgency: null, selfReferral: submitter.agencyCommissionModel === 'referral', saSelf: false };
   }

@@ -5,13 +5,14 @@ import { Card, Row, Col, Tag, Table, Typography, Button, Skeleton, Divider, Moda
 import {
   ArrowLeftOutlined, BankOutlined, UserOutlined, LockOutlined,
   CheckCircleOutlined, DollarOutlined, AuditOutlined, ClockCircleOutlined, EditOutlined,
-  FilePdfOutlined, FileImageOutlined, CloseCircleOutlined,
+  FilePdfOutlined, FileImageOutlined, CloseCircleOutlined, ApartmentOutlined,
 } from '@ant-design/icons';
 import api from '../../api/client';
 import { aed } from '../../utils/dirham';
 import { PrivateFileLink } from '../../components/PrivateFile';
 import { ACCOUNT_STATUS_LABELS, accountStatus } from '../../utils/accountStatus';
 import { canChangeRates, canSeeRates, partnerName } from '../../utils/smallAgencyRates';
+import MakeSuperAgentModal from './MakeSuperAgentModal';
 import RatesTab from './smallAgency/RatesTab';
 import SlabEditor from './smallAgency/SlabEditor';
 import HistoryTab from './smallAgency/HistoryTab';
@@ -74,11 +75,13 @@ export default function AgentDetail() {
   const [verifying, setVerifying] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
+  const [superOpen, setSuperOpen] = useState(false);
   const [form] = Form.useForm();
 
+  const load = () => api.get(`/admin/agents/${id}`).then((res) => { setData(res.data); return res.data; });
+
   useEffect(() => {
-    api.get(`/admin/agents/${id}`)
-      .then((res) => setData(res.data))
+    load()
       .catch(() => navigate('/admin/agents'))
       .finally(() => setLoading(false));
   }, [id]);
@@ -95,6 +98,7 @@ export default function AgentDetail() {
   const bd = agent.bankDetails || {};
   const hasBankDetails = !!(bd.iban || bd.accountNumber);
   const isSmallAgency = !!agent.isSmallAgency;
+  const isSuperAdmin = user?.role === 'admin' && !user.adminScope;
   const hasTabs = isSmallAgency && canSeeRates(user);
   const wantedTab = searchParams.get('tab');
   const tab = hasTabs && SMALL_AGENCY_TABS.some((t) => t.key === wantedTab) ? wantedTab : 'profile';
@@ -165,15 +169,18 @@ export default function AgentDetail() {
 
   const header = (
     <>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12, marginBottom: 20 }}>
         <Link to={location.state?.from || (isSmallAgency ? '/admin/small-agencies' : '/admin/agents')}><Button icon={<ArrowLeftOutlined />} size="small">Back</Button></Link>
-        <div style={{ minWidth: 0 }}>
+        <div style={{ minWidth: 0, flex: '1 1 180px' }}>
           <div style={{ fontSize: 20, fontWeight: 800, color: '#0f172a', overflowWrap: 'anywhere' }}>
             {partnerName(agent)}
             {isSmallAgency && <Tag color="purple" style={{ marginLeft: 10, verticalAlign: 'middle', fontWeight: 500 }}>Small Agency</Tag>}
           </div>
           <div style={{ fontSize: 12, color: '#94a3b8' }}>{isSmallAgency ? agent.name || agent.email : 'Agent profile & bank details'}</div>
         </div>
+        {isSuperAdmin && !agent.isSuperAgent && (
+          <Button icon={<ApartmentOutlined />} onClick={() => setSuperOpen(true)}>Make Super Agent</Button>
+        )}
       </div>
 
       {hasTabs && <Tabs activeKey={tab} onChange={setTab} items={SMALL_AGENCY_TABS} />}
@@ -249,6 +256,12 @@ export default function AgentDetail() {
             )}
             {agent.isSuperAgent && (
               <InfoRow label={isSmallAgency ? 'Join code' : 'Super Agent Code'} value={<span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#7c3aed', letterSpacing: 1 }}>{agent.superAgentCode}</span>} />
+            )}
+            {agent.superAgentSince && (
+              <InfoRow
+                label="Super Agent since"
+                value={`${new Date(agent.superAgentSince).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' })}${agent.superAgentMadeBy ? `, by ${agent.superAgentMadeBy.name || agent.superAgentMadeBy.email}` : ''}`}
+              />
             )}
             {agent.superAgent && (
               <InfoRow label={agent.superAgent.isSmallAgency ? 'Small Agency' : 'Super Agent'} value={`${partnerName(agent.superAgent)} (${agent.superAgent.superAgentCode})`} />
@@ -327,6 +340,16 @@ export default function AgentDetail() {
           </Card>
         </Col>
       </Row>
+
+      {superOpen && (
+        <MakeSuperAgentModal
+          agent={agent}
+          blocked={data.superAgentBlock}
+          invitedCount={data.invitedCount}
+          onClose={() => setSuperOpen(false)}
+          onReload={load}
+        />
+      )}
 
       <Modal
         title="Reject bank documents"

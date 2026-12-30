@@ -12,6 +12,7 @@ const SmallAgencyRate = require('../models/SmallAgencyRate');
 const waba = require('../services/waba.service');
 const { PAID_PART_MESSAGE } = require('../services/leadMoney.service');
 const { saveReferralLead } = require('../services/referralLead.service');
+const { recalcOnStatusChange } = require('../services/commission.service');
 const ctrl = require('../controllers/lead.controller');
 
 // Every way a lead is created or changed keeps the small agency and its amounts
@@ -285,6 +286,55 @@ test('Excel create as disbursed: the share can be paid', async (t) => {
   assert.deepEqual([l.status, l.commission, l.agencyOverrideAmount, l.agencyOverrideStatus, String(l.agencyOverrideAgency)], ['disbursed', 450, 150, 'pending', SMALL]);
 });
 
+const LOAN_ROW = { ...ROW, 'Product Type': 'loan', 'Product Name': 'Loan', 'Loan Amount': 100000 };
+const share = (l) => [l.agencyOverrideAmount, l.agencyOverrideStatus, l.agencyOverrideAgency && String(l.agencyOverrideAgency)];
+
+test('Excel create: attached to the super agent of its agent, who earns the share from the approval on', async (t) => {
+  const w = world(t);
+  w.users[FREE].superAgent = SUPER;
+  for (const [row, amount, differ] of [[ROW, 60, 40], [LOAN_ROW, 600, 200]]) {
+    assert.deepEqual((await importRows({ ...row, 'Agent Email': 'free@t.ae' })).failed, []);
+    const l = w.created.pop();
+    assert.deepEqual([...belongs(l), l.commission, ...share(l)], [SUPER, null, amount, 0, 'none', null]);
+    l.status = 'approved';
+    await recalcOnStatusChange(l);
+    assert.deepEqual([l.commission, ...share(l)], [amount, differ, 'pending', SUPER]);
+  }
+});
+
+test('Excel create as disbursed: the super agent\'s share can be paid', async (t) => {
+  const w = world(t);
+  w.users[FREE].superAgent = SUPER;
+  for (const [row, amount, differ] of [[ROW, 60, 40], [LOAN_ROW, 600, 200]]) {
+    await importRows({ ...row, 'Agent Email': 'free@t.ae', Disbursed: 'Yes' });
+    const l = w.created.pop();
+    assert.deepEqual([...belongs(l), l.commission, ...share(l)], [SUPER, null, amount, differ, 'pending', SUPER]);
+  }
+});
+
+test('Excel create for a super agent: the whole amount at once, also as disbursed', async (t) => {
+  const w = world(t);
+  for (const made of [false, true]) {
+    if (made) madeSuper(t, w);
+    for (const more of [{}, { Disbursed: 'Yes' }]) {
+      for (const [row, amount] of [[ROW, 100], [LOAN_ROW, 800]]) {
+        await importRows({ ...row, ...more, 'Agent Email': made ? 'free@t.ae' : 'super@t.ae' });
+        const l = w.created.pop();
+        assert.deepEqual([...belongs(l), l.commission, ...share(l)], [null, null, amount, 0, 'none', null]);
+      }
+    }
+  }
+});
+
+test('Excel create: a super agent who is switched off gets nothing', async (t) => {
+  const w = world(t);
+  w.users[FREE].superAgent = SUPER;
+  w.users[SUPER].isActive = false;
+  await importRows({ ...ROW, 'Agent Email': 'free@t.ae', Disbursed: 'Yes' });
+  const l = w.created.pop();
+  assert.deepEqual([...belongs(l), l.commission, ...share(l)], [null, null, 60, 0, 'none', null]);
+});
+
 test('Excel update with a blank salary: the saved salary and the saved amounts', async (t) => {
   const w = world(t);
   w.lead = agentLead({ smallAgencyRate: { product: CARD, brackets: [{ minimumSalary: 5000, total: 100, agentAmount: 70 }, { minimumSalary: 8000, total: 200, agentAmount: 90 }] } });
@@ -341,4 +391,76 @@ test('Excel: the loan amount of a rejected lead that was paid stays', async (t) 
   const { failed } = await importRows({ ...ROW, 'Lead No': 'LD-1', 'Product Type': 'loan', 'Product Name': 'Loan', 'Loan Amount': 50000 });
   assert.match(failed[0]?.reason || '', new RegExp(PAID_PART_MESSAGE));
   assert.equal(w.lead.loanAmount, 100000);
+});
+
+// ---- the agent was made a super agent by an admin (makeSuperAgent) ----
+
+// FREE sent the leads in `sent` before that. As a super agent: 60 + 40.
+const madeSuper = (t, w, { sent = [] } = {}) => {
+  Object.assign(w.users[FREE], { isSuperAgent: true, superAgentSince: new Date() });
+  t.mock.method(User, 'exists', async (f) => (same(f._id, FREE) && sent.includes(String(f.leadsBeforeSuperAgent)) ? { _id: 1 } : null));
+};
+const SEND_DRAFT = {
+  'by the agent': (w) => run('sendToAgency', { user: w.users[FREE] }),
+  'by an admin': () => run('updateStatus', { body: { status: 'submitted' } }),
+  'by Excel': () => importRows({ 'Lead No': 'LD-1', 'Lead Status': 'submitted' }),
+};
+for (const [how, send] of Object.entries(SEND_DRAFT)) {
+  test(`an old draft sent ${how} after the switch is a new lead: no old partner, and the right amount at once`, async (t) => {
+    for (const superAgent of [SUPER, null]) {
+      const w = world(t);
+      madeSuper(t, w);
+      w.lead = lead({ agent: FREE, superAgent, status: 'draft', commission: 60 });
+      await send(w);
+      assert.equal(w.lead.status, 'submitted');
+      assert.deepEqual(belongs(w.lead), [null, null]);
+      assert.equal(w.lead.commission, 100);
+    }
+  });
+
+  test(`a draft sent ${how} belongs to the super agent its agent has that day`, async (t) => {
+    const w = world(t);
+    w.users[FREE].superAgent = SUPER;
+    w.lead = lead({ agent: FREE, status: 'draft', commission: 60 });
+    await send(w);
+    assert.deepEqual(belongs(w.lead), [SUPER, null]);
+    assert.equal(w.lead.commission, 60);
+  });
+}
+
+test('a draft sent by an admin with the same partner as before keeps the amount of the draft', async (t) => {
+  const w = world(t);
+  w.users[FREE].superAgent = SUPER;
+  w.lead = lead({ agent: FREE, superAgent: SUPER, status: 'draft', commission: 55 });
+  await SEND_DRAFT['by an admin']();
+  assert.deepEqual(belongs(w.lead), [SUPER, null]);
+  assert.equal(w.lead.commission, 55);
+});
+
+test('referral form sent again after the switch: the old partner and the normal amount stay', async (t) => {
+  for (const superAgent of [SUPER, null]) {
+    const w = world(t);
+    madeSuper(t, w, { sent: [LEAD] });
+    w.lead = lead({ agent: FREE, superAgent, isReferral: true, commission: 60 });
+    const l = await submitForm(w.users[FREE], { leadId: LEAD });
+    assert.equal(l, w.lead);
+    assert.deepEqual(belongs(l), [superAgent, null]);
+    assert.equal(l.commission, 60);
+  }
+});
+
+test('referral form sent again after its agent got a super agent: it stays without one', async (t) => {
+  const w = world(t);
+  w.users[FREE].superAgent = SUPER;
+  w.lead = lead({ agent: FREE, isReferral: true, commission: 60 });
+  assert.deepEqual(belongs(await submitForm(w.users[FREE], { leadId: LEAD })), [null, null]);
+});
+
+test('a referral draft submitted after the switch is a new lead', async (t) => {
+  const w = world(t);
+  madeSuper(t, w);
+  w.lead = lead({ agent: FREE, superAgent: SUPER, isReferral: true, status: 'draft', cardProduct: undefined });
+  const l = await submitForm(w.users[FREE], { leadId: LEAD });
+  assert.deepEqual(belongs(l), [null, null]);
+  assert.equal(l.commission, 100);
 });

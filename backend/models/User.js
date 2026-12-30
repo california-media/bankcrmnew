@@ -52,6 +52,12 @@ const userSchema = new mongoose.Schema(
     // deactivated — they then fall back to MySilah directly).
     isSuperAgent: { type: Boolean, default: false },
     superAgentCode: { type: String, unique: true, sparse: true },
+    // An agent who was made a super agent by an admin: when and by whom. Empty for one who signed up as one.
+    superAgentSince: { type: Date },
+    superAgentMadeBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', select: false },
+    // The leads they had sent by then: these keep paying the normal agent amount, without
+    // the SA Differ. Can be long, so it is only loaded when asked for.
+    leadsBeforeSuperAgent: { type: [mongoose.Schema.Types.ObjectId], default: undefined, select: false },
     superAgent: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     // Small Agency: a super agent that is a company with its own agreed amounts
     // (SmallAgencyRate). Only ever true together with isSuperAgent.

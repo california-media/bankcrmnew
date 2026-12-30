@@ -68,6 +68,24 @@ const bringBackSubAgents = async (smallAgencyId) => {
 const forgetReturnTo = async (smallAgencyId) =>
   User.updateMany({ returnToSmallAgency: smallAgencyId }, { $set: { returnToSmallAgency: null } });
 
+// Why an admin can't make this agent a super agent, null when it is possible.
+// Under a processing agency: taking that link away would also change who earns on
+// the leads already sent, so the admin removes it first, knowingly.
+const superAgentBlockReason = (agent) => {
+  if (agent.isSmallAgency) return 'This is a small agency';
+  if (agent.isSuperAgent) return 'This agent is already a super agent';
+  if (agent.isDeleted) return 'The owner deleted this account';
+  if (!agent.isActive) return 'This agent is switched off. Switch the agent on first.';
+  if (agent.agency) return 'This agent is under a processing agency. Remove the Tagged Agency first (Agents, Edit).';
+  return null;
+};
+
+// The agents this one invited who can move under them: active and with no partner.
+const movableInvites = (agentId) => ({
+  referredBy: agentId, role: 'agent', isActive: true, isDeleted: { $ne: true },
+  isSuperAgent: { $ne: true }, superAgent: null, agency: null, returnToSmallAgency: null,
+});
+
 // Whose lead a newly submitted lead of this agent is. `superAgent`: the agent's
 // partner, only while that one is active. `smallAgency`: that partner when it is a
 // small agency, or the submitter when the small agency sends the lead itself.
@@ -95,4 +113,6 @@ module.exports = {
   bringBackSubAgents,
   forgetReturnTo,
   resolvePartner,
+  superAgentBlockReason,
+  movableInvites,
 };

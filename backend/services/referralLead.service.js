@@ -5,7 +5,6 @@ const CardProduct = require('../models/CardProduct');
 const LoanProduct = require('../models/LoanProduct');
 const AccountProduct = require('../models/AccountProduct');
 const EmployeeStatus = require('../models/EmployeeStatus');
-const { resolvePartner } = require('../utils/superAgent');
 const { settlePartner, refreshRate } = require('./smallAgency.service');
 const { withLeadNumber } = require('../utils/leadRedirectUrl');
 const commissionService = require('./commission.service');
@@ -122,10 +121,9 @@ async function saveReferralLead({ agent, body, agency }) {
   if (agency) leadData.agency = agency;
 
   const lead = await findOwnReferral(agent, leadId, leadData.phone);
-  // The customer sends it again: the first submit already decided whether it is a
-  // small agency's lead, and its amounts (unless another product is chosen now).
-  const sentBefore = lead?.status === 'submitted';
-  if (sentBefore && (lead.smallAgency || (await resolvePartner(agent)).smallAgency)) {
+  // The customer sends it again: the first submit already decided whose lead it is,
+  // and a small agency's amounts (unless another product is chosen now).
+  if (lead?.status === 'submitted') {
     leadData.superAgent = lead.superAgent || null;
     leadData.smallAgency = lead.smallAgency || null;
     leadData.smallAgencyRate = lead.smallAgencyRate;
@@ -136,6 +134,7 @@ async function saveReferralLead({ agent, body, agency }) {
   // A draft saved earlier keeps the commission rules it was created with
   const { receivable, payable } = await commissionService.resolveCommissions({
     ...leadData,
+    _id: lead?._id, // sent before its agent became a super agent: see resolveSubmitterContext
     commissionRuleVersion: lead ? lead.commissionRuleVersion : commissionService.CURRENT_COMMISSION_RULE_VERSION,
   });
   leadData.grossCommission = receivable;

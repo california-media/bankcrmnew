@@ -581,8 +581,9 @@ exports.deleteAccount = async (req, res) => {
     user.isDeleted = true;
     user.deactivatedAt = now;
     user.deletedAt = now;
-    if (user.isSuperAgent) await releaseSubAgents(user._id);
     await user.save();
+    // After the save and for every agent: an admin can have made this one a super agent just now.
+    await releaseSubAgents(user._id);
 
     res.json({ message: 'Account deleted successfully' });
   } catch (err) {

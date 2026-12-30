@@ -121,7 +121,8 @@ export default function Notifications() {
             <div style={{ fontWeight: n.isRead ? 500 : 700, fontSize: 14, color: '#0f172a', lineHeight: 1.3 }}>
               {TITLE_REMAP[n.title] || n.title}
             </div>
-            <div style={{ fontSize: 11, color: '#64748b', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {/* An announcement opens nothing, so its whole text is shown here. */}
+            <div style={{ fontSize: 11, color: '#64748b', marginTop: 2, ...(n.type === 'announcement' ? { overflowWrap: 'anywhere' } : { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }) }}>
               {withDirham(cleanBody(n.body, n.type))}
             </div>
           </div>

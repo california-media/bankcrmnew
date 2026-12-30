@@ -309,11 +309,12 @@ exports.sendToAgency = async (req, res) => {
     // The super agent is decided at submit time: only if the agent still has
     // one and it is active. A super agent deactivated after the draft was
     // created therefore earns nothing on this lead.
-    const submitter = await User.findById(lead.agent).select('role superAgent isSmallAgency').lean();
+    const submitter = await User.findById(lead.agent).select('role superAgent isSmallAgency isSuperAgent').lean();
     const wasSmallAgencys = !!lead.smallAgency;
     await settlePartner(lead, submitter);
-    // The amounts are those of today, not of the day the draft was made.
-    if (wasSmallAgencys || lead.smallAgency) {
+    // The amounts are those of today, not of the day the draft was made (a super agent
+    // can have been a normal agent then).
+    if (wasSmallAgencys || lead.smallAgency || submitter?.isSuperAgent) {
       const { receivable, payable } = await commissionService.resolveCommissions(lead);
       lead.grossCommission = receivable;
       lead.commission = payable;
@@ -708,12 +709,14 @@ exports.listAll = async (req, res) => {
   }
 };
 
-// A draft sent by an admin or an Excel file instead of its agent. As before the
-// lead keeps its partner, unless a small agency is involved: then the day it is
-// sent decides whose lead it is and its amounts.
+// A draft sent by an admin or an Excel file instead of its agent: the day it is sent
+// decides whose lead it is and its amounts, as in sendToAgency. A normal agent's draft
+// with the same partner as today keeps its amounts.
 const settleSentDraft = async (lead) => {
-  const submitter = await User.findById(lead.agent).select('role superAgent isSmallAgency').lean();
-  if (!lead.smallAgency && !(await resolvePartner(submitter)).smallAgency) return;
+  const submitter = await User.findById(lead.agent).select('role superAgent isSmallAgency isSuperAgent').lean();
+  const { superAgent, smallAgency } = await resolvePartner(submitter);
+  const samePartner = String(lead.superAgent || '') === String(superAgent || '');
+  if (samePartner && !lead.smallAgency && !smallAgency && !submitter?.isSuperAgent) return;
   await settlePartner(lead, submitter);
   applyAmounts(lead, await commissionService.resolveCommissions(lead));
 };
@@ -3811,13 +3814,18 @@ exports.importLeads = async (req, res) => {
       } else {
         // CREATE new lead
         try {
-          // A small agency's lead is its lead here too, with its own amounts.
-          const smallAgencys = !!(await resolvePartner(agentUser)).smallAgency;
-          if (smallAgencys) await settlePartner(leadData, agentUser);
+          // The agent's partner of today, as when the agent sends the lead: a super agent
+          // earns its share, a small agency has its own amounts.
+          await settlePartner(leadData, agentUser);
+          leadData.commissionRuleVersion = commissionService.CURRENT_COMMISSION_RULE_VERSION;
+          const hasDiffer = !!(leadData.superAgent || leadData.smallAgency || agentUser?.isSuperAgent);
           const { receivable, payable } = productType
             ? await commissionService.resolveCommissions({
                 productType, cardProduct: leadData.cardProduct, loanProduct: leadData.loanProduct, loanAmount, customerSalary,
-                ...(smallAgencys ? { agent: agentId, smallAgency: leadData.smallAgency, smallAgencyRate: leadData.smallAgencyRate } : {}),
+                ...(hasDiffer ? {
+                  agent: agentId, superAgent: leadData.superAgent, smallAgency: leadData.smallAgency,
+                  smallAgencyRate: leadData.smallAgencyRate, commissionRuleVersion: leadData.commissionRuleVersion,
+                } : {}),
               })
             : { receivable: 0, payable: 0 };
           leadData.grossCommission = receivable;
@@ -3859,8 +3867,8 @@ exports.importLeads = async (req, res) => {
           // tagged staff just because they default to status 'submitted'.
           const bulkLead = new Lead(leadData);
           addImportNote(bulkLead, row['Notes'], req.user);
-          // Created as disbursed: the small agency's share can be paid.
-          if (smallAgencys && bulkLead.status === 'disbursed') applyAmounts(bulkLead, await commissionService.resolveCommissions(bulkLead));
+          // Created as disbursed: the partner's share can be paid.
+          if (hasDiffer && bulkLead.status === 'disbursed') applyAmounts(bulkLead, await commissionService.resolveCommissions(bulkLead));
           bulkLead.$locals.skipAutoRoute = true;
           await bulkLead.save();
           created += 1;

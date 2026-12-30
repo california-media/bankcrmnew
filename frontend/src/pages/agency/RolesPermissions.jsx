@@ -151,7 +151,7 @@ function RolesPermissions() {
       title: <ColHead>Name</ColHead>,
       render: (_, row) => (
         <div>
-          <div style={{ fontWeight: 700, fontSize: 14, color: '#0f172a' }}>{row.name || '—'}</div>
+          <div onClick={() => openEdit(row)} style={{ fontWeight: 700, fontSize: 14, color: '#0f172a', cursor: 'pointer' }}>{row.name || '—'}</div>
           <div style={{ fontSize: 12, color: '#94a3b8' }}>{row.email}</div>
         </div>
       ),
@@ -195,7 +195,7 @@ function RolesPermissions() {
 
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
         <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, color: '#0f172a' }}>Roles & Permissions</h2>
         <Button type="primary" icon={<UserAddOutlined />} onClick={() => { addForm.resetFields(); setAddOpen(true); }}>
           Add Account

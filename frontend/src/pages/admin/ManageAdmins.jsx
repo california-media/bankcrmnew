@@ -229,7 +229,7 @@ function ManageAdmins() {
       title: 'Name',
       render: (_, row) => (
         <div>
-          <div style={{ fontWeight: 500 }}>{row.name}</div>
+          <div onClick={() => openEdit(row)} style={{ fontWeight: 500, cursor: 'pointer' }}>{row.name}</div>
           <div style={{ fontSize: 12, color: '#94a3b8' }}>{row.email}</div>
         </div>
       ),
@@ -273,7 +273,7 @@ function ManageAdmins() {
       title: 'Name',
       render: (_, row) => (
         <div>
-          <div style={{ fontWeight: 500 }}>{row.name}</div>
+          <div onClick={() => openAgencyEdit(row)} style={{ fontWeight: 500, cursor: 'pointer' }}>{row.name}</div>
           <div style={{ fontSize: 12, color: '#94a3b8' }}>{row.email}</div>
         </div>
       ),
@@ -318,7 +318,7 @@ function ManageAdmins() {
       <h2 style={{ margin: '0 0 16px', fontSize: 20, fontWeight: 600, color: '#0f172a' }}>Roles & Permissions</h2>
 
       {/* ── Scoped admin accounts ── */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 12 }}>
         <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600, color: '#334155' }}>Admin Accounts</h3>
         <Button type="primary" icon={<PlusOutlined />} onClick={() => { form.resetFields(); setOpen(true); }}>
           Add Scoped Admin
@@ -340,7 +340,7 @@ function ManageAdmins() {
       <Divider />
 
       {/* ── Agency Coordinator / Account Access ── */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, marginTop: 24 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, marginTop: 24, flexWrap: 'wrap', gap: 12 }}>
         <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600, color: '#334155' }}>Agency Coordinator / Account Access</h3>
         <Button type="primary" icon={<PlusOutlined />} onClick={() => { agencyForm.resetFields(); setAgencyOpen(true); }}>
           Add Account

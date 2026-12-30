@@ -7,6 +7,8 @@ import {
 } from 'recharts';
 import dayjs from 'dayjs';
 import api from '../../api/client';
+import { effectiveStatus } from '../../utils/leadViews';
+import { PRODUCT_LABELS, PRODUCT_PIE_COLORS, countByProduct } from '../../utils/productTypes';
 
 const { useBreakpoint } = Grid;
 
@@ -22,8 +24,6 @@ const STATUS_TAG = {
   submitted: 'blue', under_review: 'gold', assigned: 'cyan',
   approved: 'green', rejected: 'red', disbursed: 'purple',
 };
-const PRODUCT_LABELS = { credit_card: 'Credit Card', loan: 'Loan' };
-const PIE_COLORS = ['#7C3AED', '#0EA5E9'];
 
 function AgentReports() {
   const screens = useBreakpoint();
@@ -71,12 +71,13 @@ function AgentReports() {
 
   const kpi = useMemo(() => {
     const total = filtered.length;
-    const disbursed = filtered.filter(l => l.status === 'disbursed').length;
+    // A clawed-back lead counts in Total only, never as approved / disbursed.
+    const disbursed = filtered.filter(l => effectiveStatus(l) === 'disbursed').length;
     return {
       total,
       submitted: filtered.filter(l => l.status === 'submitted').length,
       wip: filtered.filter(l => ['submitted', 'under_review', 'assigned'].includes(l.status)).length,
-      approved: filtered.filter(l => l.status === 'approved').length,
+      approved: filtered.filter(l => effectiveStatus(l) === 'approved').length,
       disbursed,
       rejected: filtered.filter(l => l.status === 'rejected').length,
       conversion: total ? ((disbursed / total) * 100).toFixed(1) : '0.0',
@@ -101,10 +102,7 @@ function AgentReports() {
     return Object.entries(map).map(([name, count]) => ({ name, count }));
   }, [filtered]);
 
-  const byProduct = useMemo(() => [
-    { name: 'Credit Card', value: filtered.filter(l => l.productType === 'credit_card').length },
-    { name: 'Loan', value: filtered.filter(l => l.productType === 'loan').length },
-  ], [filtered]);
+  const byProduct = useMemo(() => countByProduct(filtered), [filtered]);
 
   const topBanks = useMemo(() => {
     const map = {};
@@ -131,7 +129,7 @@ function AgentReports() {
         });
       }
       const row = map.get(key);
-      const s = l.status;
+      const s = effectiveStatus(l); // 'clawed_back' falls in no column
       if (['submitted', 'under_review', 'assigned'].includes(s)) row.newLead++;
       else if (s === 'approved') row.approved++;
       else if (s === 'rejected') row.rejected++;
@@ -209,12 +207,13 @@ function AgentReports() {
             style={{ flex: isMobile ? '1 1 100%' : undefined }}
           />
           <Select
+            showSearch optionFilterProp="label"
             allowClear
             placeholder="All Stages"
             options={labelStatuses.map(s => ({ value: String(s._id), label: s.label }))}
             value={filterStage}
             onChange={setFilterStage}
-            style={{ minWidth: 160 }}
+            style={isMobile ? { width: 'calc(50% - 5px)' } : { minWidth: 160 }}
           />
           <Select
             placeholder="All Products"
@@ -222,7 +221,7 @@ function AgentReports() {
             value={filterProduct}
             onChange={setFilterProduct}
             allowClear
-            style={{ width: 150 }}
+            style={{ width: isMobile ? 'calc(50% - 5px)' : 150 }}
           />
           <Select
             showSearch
@@ -231,10 +230,10 @@ function AgentReports() {
             value={filterBank}
             onChange={setFilterBank}
             allowClear
-            style={{ width: 160 }}
+            style={{ width: isMobile ? 'calc(50% - 5px)' : 160 }}
             filterOption={(input, opt) => opt.label.toLowerCase().includes(input.toLowerCase())}
           />
-          <Button icon={<ReloadOutlined />} onClick={resetFilters}>Reset</Button>
+          <Button icon={<ReloadOutlined />} onClick={resetFilters} style={isMobile ? { width: 'calc(50% - 5px)' } : undefined}>Reset</Button>
         </div>
       </Card>
 
@@ -249,9 +248,9 @@ function AgentReports() {
       />
 
       {activeTab === 'overview' && <>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginBottom: 20, marginTop: 16 }}>
+      <Row gutter={[12, 12]} align="stretch" style={{ marginBottom: 20, marginTop: 16 }}>
         {kpiConfig.map(({ title, value, color }) => (
-          <div key={title} style={{ flex: '1 1 130px', minWidth: 120 }}>
+          <Col key={title} xs={12} sm={8} xl={4}>
             <Card size="small" style={{ borderRadius: 12, borderTop: `3px solid ${color}`, height: '100%' }}>
               <Statistic
                 title={<span style={{ fontSize: 11, color: '#64748b' }}>{title}</span>}
@@ -259,9 +258,9 @@ function AgentReports() {
                 valueStyle={{ fontSize: 20, fontWeight: 700, color }}
               />
             </Card>
-          </div>
+          </Col>
         ))}
-      </div>
+      </Row>
 
       <Row gutter={[16, 16]} style={{ marginBottom: 20 }}>
         <Col xs={24} lg={12}>
@@ -303,12 +302,13 @@ function AgentReports() {
                 <Pie
                   data={byProduct}
                   cx="50%" cy="50%"
-                  innerRadius={55} outerRadius={85}
+                  innerRadius={50} outerRadius={72}
                   dataKey="value"
-                  label={({ name, percent }) => percent > 0 ? `${name} ${(percent * 100).toFixed(0)}%` : ''}
+                  // Card is too narrow for "Name NN%" side labels below xl (they get cut); the legend names the slices.
+                  label={({ name, percent }) => percent > 0 ? `${screens.xl ? `${name} ` : ''}${(percent * 100).toFixed(0)}%` : ''}
                   labelLine={false}
                 >
-                  {byProduct.map((_, i) => <Cell key={i} fill={PIE_COLORS[i]} />)}
+                  {byProduct.map((_, i) => <Cell key={i} fill={PRODUCT_PIE_COLORS[i]} />)}
                 </Pie>
                 <Tooltip />
                 <Legend />

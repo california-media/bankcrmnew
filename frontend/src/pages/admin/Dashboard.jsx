@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Card, Col, Row, Skeleton } from 'antd';
+import { Card, Col, Grid, Row, Skeleton } from 'antd';
 import {
   AuditOutlined, ClockCircleOutlined, DollarOutlined, RiseOutlined,
   ArrowRightOutlined, ArrowUpOutlined, ArrowDownOutlined,
@@ -11,6 +11,8 @@ import NoticeBanner from '../../components/NoticeBanner';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import { aed } from '../../utils/dirham';
+import { personName } from '../../utils/leadPartner';
+import { PRODUCT_LABELS } from '../../utils/productTypes';
 
 dayjs.extend(relativeTime);
 
@@ -32,7 +34,7 @@ const TrendBadge = ({ delta }) => {
 };
 
 /* ── Stat card ───────────────────────────────────────────────────── */
-const StatCard = ({ title, value, icon, iconColor = '#7C3AED', trend, loading, link }) => {
+const StatCard = ({ title, value, icon, iconColor = '#7C3AED', trend, loading, link, compact }) => {
   const inner = loading ? (
     <Card style={{ borderRadius: 16, border: '1px solid #e2e8f0', height: '100%' }}
       styles={{ body: { padding: '22px 24px' } }}>
@@ -50,7 +52,7 @@ const StatCard = ({ title, value, icon, iconColor = '#7C3AED', trend, loading, l
         cursor: link ? 'pointer' : 'default',
         transition: 'box-shadow 0.2s, transform 0.2s',
       }}
-      styles={{ body: { padding: '20px 22px 18px' } }}
+      styles={{ body: { padding: compact ? '14px 14px 12px' : '20px 22px 18px' } }}
       onMouseEnter={e => {
         e.currentTarget.style.boxShadow = `0 8px 24px ${iconColor}28`;
         e.currentTarget.style.transform = 'translateY(-2px)';
@@ -60,22 +62,22 @@ const StatCard = ({ title, value, icon, iconColor = '#7C3AED', trend, loading, l
         e.currentTarget.style.transform = 'translateY(0)';
       }}
     >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14 }}>
-        <div style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.9, color: '#94a3b8' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, marginBottom: compact ? 10 : 14 }}>
+        <div style={{ fontSize: compact ? 10 : 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: compact ? 0.5 : 0.9, color: '#94a3b8', minWidth: 0 }}>
           {title}
         </div>
         <div style={{
-          width: 40, height: 40, borderRadius: 12,
+          width: compact ? 32 : 40, height: compact ? 32 : 40, borderRadius: compact ? 10 : 12, flexShrink: 0,
           background: `${iconColor}12`,
           border: `1px solid ${iconColor}20`,
           display: 'flex', alignItems: 'center', justifyContent: 'center',
-          fontSize: 18, color: iconColor,
+          fontSize: compact ? 15 : 18, color: iconColor,
         }}>
           {icon}
         </div>
       </div>
       <div style={{
-        fontSize: 28, fontWeight: 600, color: '#1e293b',
+        fontSize: compact ? 20 : 28, fontWeight: 600, color: '#1e293b',
         lineHeight: 1, marginBottom: 10,
         fontFamily: 'Inter, sans-serif', letterSpacing: '-0.2px',
       }}>
@@ -142,9 +144,11 @@ const STAGE_MAP = [
   { status: 'activateDone', view: 'activated',     label: 'ACTIVATED',  bg: '#e0f2fe', border: '#7dd3fc', dot: '#0ea5e9', text: '#0369a1' },
   { status: 'disbursed',    view: 'disbursed',     label: 'PAID',       bg: '#dcfce7', border: '#86efac', dot: '#22c55e', text: '#15803d' },
 ];
+// Clawed-back leads (no longer approved / paid): a red row, shown only when the overview sends it.
+const CLAWED_BACK_STAGE = { status: 'clawed_back', view: 'clawed_back', label: 'CLAWED BACK', bg: '#fee2e2', border: '#fca5a5', dot: '#ef4444', text: '#b91c1c', bar: 'linear-gradient(90deg, #dc2626 0%, #f87171 100%)' };
 
 /* ── Lead Pipeline card ──────────────────────────────────────────── */
-function LeadPipeline({ pipeline, totalLeads }) {
+function LeadPipeline({ pipeline, totalLeads, compact }) {
   if (!pipeline) {
     return (
       <Card style={{ height: '100%', borderRadius: 16, border: '1px solid #e2e8f0' }}>
@@ -153,8 +157,11 @@ function LeadPipeline({ pipeline, totalLeads }) {
     );
   }
 
-  const displayStages = STAGE_MAP.map((s) => {
-    const found = pipeline.find((p) => p.status === s.status);
+  // A stage row is keyed by `status` (or the raw aggregation `_id`).
+  const stageKey = (p) => p.status ?? p._id;
+  const hasClawedBack = pipeline.some((p) => stageKey(p) === CLAWED_BACK_STAGE.status);
+  const displayStages = [...STAGE_MAP, ...(hasClawedBack ? [CLAWED_BACK_STAGE] : [])].map((s) => {
+    const found = pipeline.find((p) => stageKey(p) === s.status);
     return { ...s, count: found?.count || 0 };
   });
   const max = Math.max(1, ...displayStages.map((s) => s.count));
@@ -162,9 +169,9 @@ function LeadPipeline({ pipeline, totalLeads }) {
   return (
     <Card
       style={{ height: '100%', borderRadius: 16, border: '1px solid #e8edf5', boxShadow: '0 1px 6px rgba(0,0,0,0.04)' }}
-      styles={{ body: { padding: '24px 28px' } }}
+      styles={{ body: { padding: compact ? '18px 16px' : '24px 28px' } }}
     >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 22 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 10, marginBottom: 22 }}>
         <div>
           <div style={{ fontWeight: 600, fontSize: 18, color: '#374151', marginBottom: 4, fontFamily: 'Inter, sans-serif' }}>
             Lead pipeline
@@ -178,7 +185,7 @@ function LeadPipeline({ pipeline, totalLeads }) {
             <div style={{
               padding: '4px 12px', borderRadius: 999,
               background: '#f3e8ff', border: '1px solid #e9d5ff',
-              fontSize: 12, fontWeight: 600, color: '#7C3AED',
+              fontSize: 12, fontWeight: 600, color: '#7C3AED', whiteSpace: 'nowrap',
             }}>
               {totalLeads} total
             </div>
@@ -202,9 +209,9 @@ function LeadPipeline({ pipeline, totalLeads }) {
           const countInside = stage.count > 0 && pct >= 14;
 
           return (
-            <Link key={stage.status} to={`/admin/leads?view=${stage.view}`} style={{ display: 'flex', alignItems: 'center', gap: 12, textDecoration: 'none' }}>
+            <Link key={stage.status} to={`/admin/leads?view=${stage.view}`} style={{ display: 'flex', alignItems: 'center', gap: compact ? 8 : 12, textDecoration: 'none' }}>
               <div style={{
-                width: 124, padding: '6px 12px', borderRadius: 999, flexShrink: 0,
+                width: compact ? 124 : 136, padding: compact ? '6px 10px' : '6px 12px', borderRadius: 999, flexShrink: 0,
                 background: stage.bg, border: `1.5px solid ${stage.border}`,
                 display: 'flex', alignItems: 'center', gap: 7,
                 fontSize: 11, fontWeight: 700, letterSpacing: 0.5,
@@ -218,7 +225,7 @@ function LeadPipeline({ pipeline, totalLeads }) {
                 <div style={{ height: 32, background: '#eef0f6', borderRadius: 999, overflow: 'hidden' }}>
                   <div style={{
                     width: `${pct}%`, height: '100%', borderRadius: 999,
-                    background: 'linear-gradient(90deg, #7C3AED 0%, #8b5cf6 40%, #0EA5E9 100%)',
+                    background: stage.bar || 'linear-gradient(90deg, #7C3AED 0%, #8b5cf6 40%, #0EA5E9 100%)',
                     transition: 'width 0.7s cubic-bezier(0.4,0,0.2,1)',
                     display: 'flex', alignItems: 'center', justifyContent: 'flex-end',
                     paddingRight: stage.count > 0 ? 14 : 0,
@@ -246,7 +253,7 @@ function LeadPipeline({ pipeline, totalLeads }) {
 }
 
 /* ── Product Payouts + Top Agents ────────────────────────────────── */
-const PRODUCT_COLORS = { credit_card: '#7C3AED', loan: '#0ea5e9' };
+const PRODUCT_COLORS = { credit_card: '#7C3AED', loan: '#0ea5e9', account: '#10b981' };
 
 function ProductPayouts({ payouts, topAgents, loading }) {
   if (loading) {
@@ -257,10 +264,7 @@ function ProductPayouts({ payouts, topAgents, loading }) {
     );
   }
 
-  const allProducts = [
-    { type: 'credit_card', label: 'Credit Card' },
-    { type: 'loan',        label: 'Loan' },
-  ];
+  const allProducts = Object.entries(PRODUCT_LABELS).map(([type, label]) => ({ type, label }));
   const byType = Object.fromEntries((payouts || []).map((p) => [p.type, p]));
   const maxPaid = Math.max(1, ...allProducts.map((p) => byType[p.type]?.paid || 0));
 
@@ -359,14 +363,14 @@ function TopAgentsList({ agents }) {
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             fontSize: 11, fontWeight: 700, color: '#fff', flexShrink: 0,
           }}>
-            {initials(agent.name)}
+            {initials(agent.isSmallAgency ? personName(agent) : agent.name)}
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontWeight: 600, fontSize: 12, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {agent.name || 'Unknown'}
+              {agent.isSmallAgency ? personName(agent) : agent.name || 'Unknown'}
             </div>
             <div style={{ fontSize: 11, color: '#94a3b8', fontWeight: 400, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {agent.email}
+              {agent.isSmallAgency ? `Small Agency · ${agent.email}` : agent.email}
             </div>
           </div>
           <div style={{ fontWeight: 700, fontSize: 12, color: '#0f172a', flexShrink: 0 }}>
@@ -393,7 +397,7 @@ const AVATAR_BG    = ['#ede9fe', '#ddd6fe', '#e0f2fe', '#dcfce7', '#fce7f3', '#f
 const AVATAR_COLOR = ['#4338ca', '#7c3aed', '#0369a1', '#15803d', '#9d174d', '#b45309'];
 const nameInitials = (name) => (name || '?').split(' ').map((w) => w[0]).join('').toUpperCase().slice(0, 2);
 
-function RecentActivity({ leads, loading }) {
+function RecentActivity({ leads, loading, compact }) {
   if (loading) {
     return (
       <Card style={{ borderRadius: 16, border: '1px solid #e2e8f0', marginTop: 20 }}>
@@ -407,7 +411,7 @@ function RecentActivity({ leads, loading }) {
       style={{ borderRadius: 16, border: '1px solid #e8edf5', boxShadow: '0 1px 6px rgba(0,0,0,0.04)', marginTop: 20 }}
       styles={{ body: { padding: 0 } }}
     >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '20px 24px 16px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: compact ? '16px 16px 12px' : '20px 24px 16px' }}>
         <div style={{ fontWeight: 600, fontSize: 16, color: '#374151', fontFamily: 'Inter, sans-serif' }}>Recent activity</div>
         <Link
           to="/admin/leads"
@@ -432,7 +436,7 @@ function RecentActivity({ leads, loading }) {
         {(leads || []).map((lead, i) => {
           const st = ACTIVITY_STATUS[lead.status] || ACTIVITY_STATUS.submitted;
           const avatarIdx = i % AVATAR_BG.length;
-          const productLabel = lead.productType === 'credit_card' ? 'Credit Card' : 'Loan';
+          const productLabel = PRODUCT_LABELS[lead.productType] || '—';
           const bankName = lead.bank?.name || '—';
           const amount = lead.loanAmount
             ? aed(lead.loanAmount)
@@ -440,12 +444,25 @@ function RecentActivity({ leads, loading }) {
               ? aed(lead.commission)
               : '';
 
+          const statusPill = (
+            <div style={{
+              display: 'inline-flex', alignItems: 'center', gap: 6,
+              padding: compact ? '3px 10px' : '5px 12px', borderRadius: 999, flexShrink: 0,
+              background: st.bg, border: `1.5px solid ${st.border}`,
+              fontSize: compact ? 10 : 11, fontWeight: 600, letterSpacing: 0.3, color: st.text,
+            }}>
+              <span style={{ width: 7, height: 7, borderRadius: '50%', background: st.dot, flexShrink: 0 }} />
+              {st.label}
+            </div>
+          );
+          const timeAgo = dayjs(lead.updatedAt || lead.createdAt).fromNow();
+
           return (
             <Link key={lead._id} to={`/admin/leads/${lead._id}`} style={{ display: 'block', textDecoration: 'none' }}>
               <div
                 style={{
-                  display: 'flex', alignItems: 'center', gap: 14,
-                  padding: '14px 24px',
+                  display: 'flex', alignItems: 'center', gap: compact ? 12 : 14,
+                  padding: compact ? '12px 16px' : '14px 24px',
                   borderBottom: i < (leads.length - 1) ? '1px solid #f1f5f9' : 'none',
                   transition: 'background 0.15s',
                 }}
@@ -453,10 +470,10 @@ function RecentActivity({ leads, loading }) {
                 onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
               >
                 <div style={{
-                  width: 44, height: 44, borderRadius: '50%', flexShrink: 0,
+                  width: compact ? 38 : 44, height: compact ? 38 : 44, borderRadius: '50%', flexShrink: 0,
                   background: AVATAR_BG[avatarIdx], color: AVATAR_COLOR[avatarIdx],
                   display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  fontSize: 13, fontWeight: 600,
+                  fontSize: compact ? 12 : 13, fontWeight: 600,
                 }}>
                   {nameInitials(lead.customerName)}
                 </div>
@@ -468,21 +485,21 @@ function RecentActivity({ leads, loading }) {
                   <div style={{ fontSize: 12, color: '#64748b', fontWeight: 400, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {productLabel} · {bankName}{amount ? <> · {amount}</> : ''}
                   </div>
+                  {compact && (
+                    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+                      {statusPill}
+                      <span style={{ fontSize: 11, color: '#94a3b8', whiteSpace: 'nowrap' }}>{timeAgo}</span>
+                    </div>
+                  )}
                 </div>
 
-                <div style={{
-                  display: 'inline-flex', alignItems: 'center', gap: 6,
-                  padding: '5px 12px', borderRadius: 999, flexShrink: 0,
-                  background: st.bg, border: `1.5px solid ${st.border}`,
-                  fontSize: 11, fontWeight: 600, letterSpacing: 0.3, color: st.text,
-                }}>
-                  <span style={{ width: 7, height: 7, borderRadius: '50%', background: st.dot, flexShrink: 0 }} />
-                  {st.label}
-                </div>
+                {!compact && statusPill}
 
-                <div style={{ fontSize: 12, color: '#94a3b8', fontWeight: 400, whiteSpace: 'nowrap', marginLeft: 8, flexShrink: 0 }}>
-                  {dayjs(lead.updatedAt || lead.createdAt).fromNow()}
-                </div>
+                {!compact && (
+                  <div style={{ fontSize: 12, color: '#94a3b8', fontWeight: 400, whiteSpace: 'nowrap', marginLeft: 8, flexShrink: 0 }}>
+                    {timeAgo}
+                  </div>
+                )}
               </div>
             </Link>
           );
@@ -494,6 +511,8 @@ function RecentActivity({ leads, loading }) {
 
 /* ── Main Dashboard ──────────────────────────────────────────────── */
 function AdminDashboard() {
+  const screens = Grid.useBreakpoint();
+  const compact = !screens.sm;
   const [overview, setOverview] = useState(null);
   const [recentLeads, setRecentLeads] = useState(null);
 
@@ -550,8 +569,8 @@ function AdminDashboard() {
       {/* Primary Stat Cards */}
       <Row gutter={[14, 14]} style={{ marginBottom: 14 }}>
         {primaryCards.map((c) => (
-          <Col xs={24} sm={12} lg={6} key={c.key}>
-            <StatCard {...c} loading={!overview} />
+          <Col xs={12} xl={6} key={c.key}>
+            <StatCard {...c} loading={!overview} compact={compact} />
           </Col>
         ))}
       </Row>
@@ -566,8 +585,9 @@ function AdminDashboard() {
 
       {/* Pipeline + Payouts */}
       <Row gutter={[14, 14]}>
-        <Col xs={24} lg={15}>
+        <Col xs={24} xl={15}>
           <LeadPipeline
+            compact={compact}
             totalLeads={overview?.totalLeads}
             pipeline={overview ? [
               ...(overview.pipeline || []),
@@ -576,7 +596,7 @@ function AdminDashboard() {
             ] : null}
           />
         </Col>
-        <Col xs={24} lg={9}>
+        <Col xs={24} xl={9}>
           <ProductPayouts
             payouts={overview?.productPayouts}
             topAgents={overview?.topAgents}
@@ -586,7 +606,7 @@ function AdminDashboard() {
       </Row>
 
       {/* Recent Activity */}
-      <RecentActivity leads={recentLeads} loading={recentLeads === null} />
+      <RecentActivity leads={recentLeads} loading={recentLeads === null} compact={compact} />
     </>
   );
 }

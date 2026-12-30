@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Form, Input, Button, Alert } from 'antd';
 import { SearchOutlined, CheckCircleFilled, ClockCircleOutlined } from '@ant-design/icons';
 import axios from 'axios';
+import { useCardTypeLabels, cardTypeLabel } from '../utils/cardTypes';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000/api';
 
@@ -44,15 +45,6 @@ const ACCOUNT_TYPE_LABEL = {
   savings_account: 'Saving Account',
 };
 
-const CARD_TYPE_LABEL = {
-  regular: 'Regular',
-  premium: 'Premium',
-  rewards_lifestyle: 'Rewards & Lifestyle',
-  travel: 'Travel',
-  ecommerce: 'E-commerce',
-  legacy: 'Legacy',
-};
-
 const itemStyle = { marginBottom: 16 };
 const inputStyle = { borderRadius: 10, padding: '10px 12px', fontSize: 14 };
 
@@ -67,13 +59,14 @@ const fmtDateTime = (d) => d
 const aed = (n) => `AED ${Number(n || 0).toLocaleString()}`;
 
 const detailRowStyle = {
-  display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+  display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12,
   padding: '9px 0', borderBottom: '1px solid #F1F5F9', fontSize: 13,
 };
 const detailLabelStyle = { color: '#9AA0B4', fontFamily: MONO, fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '0.06em' };
 const detailValueStyle = { color: '#1A2036', fontWeight: 600, textAlign: 'right' };
 
 export default function TrackStatus() {
+  const cardTypeLabels = useCardTypeLabels();
   const [form] = Form.useForm();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -99,7 +92,7 @@ export default function TrackStatus() {
 
   return (
     <div style={{
-      minHeight: '100vh', background: '#fff', position: 'relative', overflow: 'hidden',
+      minHeight: '100vh', boxSizing: 'border-box', background: '#fff', position: 'relative', overflow: 'hidden',
       display: 'flex', flexDirection: 'column', alignItems: 'center',
       padding: '56px 16px 40px',
     }}>
@@ -230,7 +223,7 @@ export default function TrackStatus() {
                 {result.cardType && (
                   <div style={detailRowStyle}>
                     <span style={detailLabelStyle}>Card Type</span>
-                    <span style={detailValueStyle}>{CARD_TYPE_LABEL[result.cardType] || result.cardType}</span>
+                    <span style={detailValueStyle}>{cardTypeLabel(cardTypeLabels, result.cardType)}</span>
                   </div>
                 )}
                 {result.loanAmount != null && (

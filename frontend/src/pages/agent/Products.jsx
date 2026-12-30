@@ -1,12 +1,32 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Row, Col, Card, Typography, Input, Select, Tag, message, Skeleton, Empty, Modal, Tabs } from 'antd';
+import { Row, Col, Card, Typography, Input, Select, Tag, message, Skeleton, Empty, Modal, Tabs, Table, Grid, Button } from 'antd';
 import 'quill/dist/quill.core.css';
-import { CreditCardOutlined, FundOutlined, RiseOutlined, SearchOutlined } from '@ant-design/icons';
+import { CreditCardOutlined, FundOutlined, RiseOutlined, SearchOutlined, UserAddOutlined } from '@ant-design/icons';
 import api from '../../api/client';
 import { feeTypeLabel, feeTypeColors } from '../../utils/cardFee';
-import { aed } from '../../utils/dirham';
+import { aed, aedSymbol } from '../../utils/dirham';
 import { useSelector } from 'react-redux';
-import { ownLeadReward } from '../../utils/reward';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { agentLeadShare, ownLeadReward } from '../../utils/reward';
+import { isSalaryBased, sortTiers, tierRangeText } from '../../utils/salaryTiers';
+import { PRODUCT_TABS, loanGroupOf, accountGroupOf } from '../../utils/productTabs';
+import productImageUrl from '../../utils/productImage';
+
+// Product type dropdown: All Products + the same 8 types as New Lead.
+const TYPE_OPTIONS = [
+  { value: 'all', label: 'All Products' },
+  ...PRODUCT_TABS.map((t) => ({
+    value: t.value,
+    label: <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><span style={{ color: t.activeColor }}>{t.icon}</span>{t.label}</span>,
+  })),
+];
+
+const matchesType = (p, type) => {
+  if (type === 'all') return true;
+  if (type === 'credit_card') return p.productType === 'credit_card';
+  if (type.startsWith('loan_')) return p.productType === 'loan' && loanGroupOf(p.loanCategory) === type.slice('loan_'.length);
+  return p.productType === 'account' && accountGroupOf(p.accountCategory) === type.slice('account_'.length);
+};
 
 const UPLOADS_BASE = import.meta.env.VITE_UPLOADS_BASE || (import.meta.env.VITE_API_URL || 'http://localhost:8000/api').replace(/\/api$/, '/uploads');
 
@@ -42,10 +62,13 @@ function HtmlContent({ html }) {
   );
 }
 
-function ProductCard({ product, onClick }) {
+function ProductCard({ product, onClick, onTiersClick }) {
   const isSuperAgent = useSelector((s) => s.auth.user?.isSuperAgent);
-  const firstBracket = (product.commissionBrackets || [])[0];
-  const hasImage = product.productType === 'credit_card' && product.cardImage;
+  // Salary-based cards (2+ tiers) show the lowest tier's salary and the full reward range.
+  const salaryBased = product.productType === 'credit_card' && isSalaryBased(product.commissionBrackets);
+  const firstBracket = salaryBased ? sortTiers(product.commissionBrackets)[0] : (product.commissionBrackets || [])[0];
+  const tierRewards = salaryBased ? product.commissionBrackets.map((b) => ownLeadReward(b, 'credit_card', isSuperAgent)) : [];
+  const imageSrc = productImageUrl(product.productType, product);
 
   return (
     <Card
@@ -66,7 +89,7 @@ function ProductCard({ product, onClick }) {
         <div style={{ fontWeight: 700, fontSize: 15, color: '#0f172a', lineHeight: 1.3 }}>
           {product.name}
         </div>
-        {product.productType === 'loan' && product.bank?.logo && (
+        {product.productType !== 'credit_card' && product.bank?.logo && (
           <img
             src={`${UPLOADS_BASE}/bank-logos/${product.bank.logo}`}
             alt={product.bank?.name || ''}
@@ -92,8 +115,20 @@ function ProductCard({ product, onClick }) {
             <div style={{ textAlign: 'right' }}>
               <div style={{ fontSize: 10, fontWeight: 600, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 2 }}>Referral Reward</div>
               <div style={{ fontSize: 18, fontWeight: 800, color: '#16a34a' }}>
-                {product.productType === 'loan' ? `${ownLeadReward(firstBracket, 'loan', isSuperAgent)}%` : aed(ownLeadReward(firstBracket, product.productType, isSuperAgent))}
+                {salaryBased
+                  ? (Math.min(...tierRewards) === Math.max(...tierRewards)
+                    ? aed(tierRewards[0])
+                    : <span style={{ whiteSpace: 'nowrap' }}>{aedSymbol()}{Math.min(...tierRewards).toLocaleString()} – {Math.max(...tierRewards).toLocaleString()}</span>)
+                  : product.productType === 'loan' ? `${ownLeadReward(firstBracket, 'loan', isSuperAgent)}%` : aed(ownLeadReward(firstBracket, product.productType, isSuperAgent))}
               </div>
+              {salaryBased && (
+                <a
+                  onClick={(e) => { e.stopPropagation(); onTiersClick(); }}
+                  style={{ fontSize: 11, fontWeight: 600, color: '#7C3AED' }}
+                >
+                  View salary tiers
+                </a>
+              )}
             </div>
           </div>
           {product.productType === 'credit_card' && firstBracket.feeType && (
@@ -101,9 +136,9 @@ function ProductCard({ product, onClick }) {
               <Tag color={feeTypeColors(firstBracket.feeType).tag} style={{ fontSize: 10, margin: 0 }}>
                 {feeTypeLabel(firstBracket.feeType)}
               </Tag>
-              {hasImage && (
+              {imageSrc && (
                 <img
-                  src={`${UPLOADS_BASE}/card-images/${product.cardImage}`}
+                  src={imageSrc}
                   alt=""
                   style={{ width: 80, height: 52, objectFit: 'contain', borderRadius: 6, border: '1px solid #e2e8f0' }}
                   onError={(e) => { e.target.style.display = 'none'; }}
@@ -111,10 +146,10 @@ function ProductCard({ product, onClick }) {
               )}
             </div>
           )}
-          {(!firstBracket.feeType || product.productType !== 'credit_card') && hasImage && (
+          {(!firstBracket.feeType || product.productType !== 'credit_card') && imageSrc && (
             <div style={{ marginTop: 8, display: 'flex', justifyContent: 'flex-end' }}>
               <img
-                src={`${UPLOADS_BASE}/card-images/${product.cardImage}`}
+                src={imageSrc}
                 alt=""
                 style={{ width: 80, height: 52, objectFit: 'contain', borderRadius: 6, border: '1px solid #e2e8f0' }}
                 onError={(e) => { e.target.style.display = 'none'; }}
@@ -129,26 +164,48 @@ function ProductCard({ product, onClick }) {
 
 function Products() {
   const isSuperAgent = useSelector((s) => s.auth.user?.isSuperAgent);
+  const isSmallAgency = useSelector((s) => s.auth.user?.isSmallAgency);
+  const navigate = useNavigate();
+  const screens = Grid.useBreakpoint();
+  const isMobile = !screens.md;
   const [cards, setCards] = useState([]);
   const [loans, setLoans] = useState([]);
+  const [accounts, setAccounts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
   const [bankFilter, setBankFilter] = useState(null);
-  const [selectedProduct, setSelectedProduct] = useState(null);
+  const [pickedProduct, setSelectedProduct] = useState(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [tiersProduct, setTiersProduct] = useState(null);
 
   useEffect(() => {
     setLoading(true);
-    Promise.all([api.get('/card-products'), api.get('/loan-products')])
-      .then(([cardsRes, loansRes]) => {
+    Promise.all([api.get('/card-products'), api.get('/loan-products'), api.get('/account-products')])
+      .then(([cardsRes, loansRes, accountsRes]) => {
         setCards(cardsRes.data.filter((c) => c.isActive && c.agentVisible !== false).map((c) => ({ ...c, productType: 'credit_card' })));
         setLoans(loansRes.data.filter((l) => l.isActive && l.agentVisible !== false).map((l) => ({ ...l, productType: 'loan' })));
+        setAccounts(accountsRes.data.filter((a) => a.isActive && a.agentVisible !== false).map((a) => ({ ...a, productType: 'account' })));
       })
       .catch(() => message.error('Failed to load products'))
       .finally(() => setLoading(false));
   }, []);
 
-  const allProducts = useMemo(() => [...cards, ...loans], [cards, loans]);
+  const allProducts = useMemo(() => [...cards, ...loans, ...accounts], [cards, loans, accounts]);
+
+  // Global search opens a product here with ?product=<id>: its details show once the lists have loaded.
+  const linkedId = searchParams.get('product');
+  const selectedProduct = pickedProduct ?? (linkedId ? allProducts.find((p) => p._id === linkedId) ?? null : null);
+  const closeProduct = () => {
+    setSelectedProduct(null);
+    if (linkedId) {
+      setSearchParams((sp) => {
+        const next = new URLSearchParams(sp);
+        next.delete('product');
+        return next;
+      }, { replace: true });
+    }
+  };
 
   const stats = useMemo(() => {
     const cardPayables = cards.flatMap((p) => (p.commissionBrackets || []).map((b) => ownLeadReward(b, 'credit_card', isSuperAgent)));
@@ -172,8 +229,7 @@ function Products() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return allProducts.filter((p) => {
-      if (typeFilter === 'credit_card' && p.productType !== 'credit_card') return false;
-      if (typeFilter === 'loan' && p.productType !== 'loan') return false;
+      if (!matchesType(p, typeFilter)) return false;
       if (bankFilter && p.bank?._id !== bankFilter) return false;
       if (q && !p.name.toLowerCase().includes(q)) return false;
       return true;
@@ -184,20 +240,20 @@ function Products() {
     <>
       <div style={{ marginBottom: 12 }}>
         <Typography.Title level={4} style={{ margin: 0, fontWeight: 500 }}>Products</Typography.Title>
-        <Typography.Text type="secondary">Browse all authorized card and loan products with estimated payouts.</Typography.Text>
+        <Typography.Text type="secondary">Browse all authorized card, loan and account products with estimated payouts.</Typography.Text>
       </div>
 
       <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
-        <Col xs={24} sm={12} lg={6}>
+        <Col xs={12} lg={6}>
           <StatCard icon={<FundOutlined />} iconColor="#7C3AED" label="Live Products" value={stats.total} borderColor="#7C3AED" bg="#f3e8ff" />
         </Col>
-        <Col xs={24} sm={12} lg={6}>
+        <Col xs={12} lg={6}>
           <StatCard icon={<CreditCardOutlined />} iconColor="#0891b2" label="Card Products" value={stats.cardCount} borderColor="#06b6d4" bg="#ecfeff" />
         </Col>
-        <Col xs={24} sm={12} lg={6}>
+        <Col xs={12} lg={6}>
           <StatCard icon={<FundOutlined />} iconColor="#7c3aed" label="Loan Products" value={stats.loanCount} borderColor="#7c3aed" bg="#f5f3ff" />
         </Col>
-        <Col xs={24} sm={12} lg={6}>
+        <Col xs={12} lg={6}>
           <StatCard icon={<RiseOutlined />} iconColor="#16a34a" label="Top Card Payout" value={aed(stats.topCardPayout)} borderColor="#22c55e" bg="#f0fdf4" />
         </Col>
       </Row>
@@ -209,48 +265,30 @@ function Products() {
           prefix={<SearchOutlined />}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          style={{ width: 260, borderRadius: 6 }}
+          style={{ width: isMobile ? '100%' : 260, borderRadius: 6 }}
         />
-        <div style={{ display: 'flex', gap: 6 }}>
-          {[
-            { value: 'all',         label: 'All',          color: '#7C3AED', bg: '#f3e8ff', border: '#7C3AED' },
-            { value: 'credit_card', label: 'Credit Cards', color: '#0891b2', bg: '#ecfeff', border: '#06b6d4' },
-            { value: 'loan',        label: 'Loans',        color: '#15803d', bg: '#f0fdf4', border: '#22c55e' },
-          ].map((opt) => {
-            const active = typeFilter === opt.value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => setTypeFilter(opt.value)}
-                style={{
-                  padding: '5px 14px', borderRadius: 8, fontSize: 13, fontWeight: active ? 700 : 500,
-                  border: active ? `2px solid ${opt.border}` : '2px solid #e2e8f0',
-                  background: active ? opt.bg : '#f8fafc',
-                  color: active ? opt.color : '#94a3b8',
-                  cursor: 'pointer', transition: 'all 0.15s',
-                  boxShadow: active ? `0 2px 8px ${opt.border}30` : 'none',
-                }}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
-        </div>
         <Select
+          value={typeFilter}
+          onChange={setTypeFilter}
+          options={TYPE_OPTIONS}
+          listHeight={320}
+          style={{ width: isMobile ? '100%' : 200, borderRadius: 6 }}
+        />
+        <Select
+          showSearch optionFilterProp="label"
           allowClear
           placeholder="All Banks"
           value={bankFilter}
           onChange={setBankFilter}
           options={bankOptions}
-          style={{ width: 200, borderRadius: 6 }}
+          style={{ width: isMobile ? '100%' : 200, borderRadius: 6 }}
         />
       </div>
 
       {loading ? (
         <Row gutter={[16, 16]}>
           {[1, 2, 3, 4, 5, 6].map((i) => (
-            <Col key={i} xs={24} sm={12} lg={8}>
+            <Col key={i} xs={24} sm={12} lg={8} xxl={6}>
               <Card style={{ borderRadius: 12 }}><Skeleton active /></Card>
             </Col>
           ))}
@@ -260,8 +298,8 @@ function Products() {
       ) : (
         <Row gutter={[16, 16]}>
           {filtered.map((p) => (
-            <Col key={p._id} xs={24} sm={12} lg={8}>
-              <ProductCard product={p} onClick={() => setSelectedProduct(p)} />
+            <Col key={p._id} xs={24} sm={12} lg={8} xxl={6}>
+              <ProductCard product={p} onClick={() => setSelectedProduct(p)} onTiersClick={() => setTiersProduct(p)} />
             </Col>
           ))}
         </Row>
@@ -269,7 +307,7 @@ function Products() {
 
       <Modal
         open={!!selectedProduct}
-        onCancel={() => setSelectedProduct(null)}
+        onCancel={closeProduct}
         footer={null}
         width={selectedProduct?.productType === 'credit_card' ? 680 : 600}
         destroyOnClose
@@ -277,10 +315,10 @@ function Products() {
       >
         {selectedProduct && (
           <>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 16 }}>
-              {selectedProduct.productType === 'credit_card' && selectedProduct.cardImage && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 16, paddingRight: 24 }}>
+              {productImageUrl(selectedProduct.productType, selectedProduct) && (
                 <img
-                  src={`${UPLOADS_BASE}/card-images/${selectedProduct.cardImage}`}
+                  src={productImageUrl(selectedProduct.productType, selectedProduct)}
                   alt=""
                   style={{ width: 100, height: 65, objectFit: 'contain', borderRadius: 8, border: '1px solid #e2e8f0', flexShrink: 0 }}
                   onError={(e) => { e.target.style.display = 'none'; }}
@@ -324,6 +362,68 @@ function Products() {
                 },
               ]}
             />
+            {/* Opens New Lead with this product already picked (button, bank, product). */}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', borderTop: '1px solid #f1f5f9', paddingTop: 14, marginTop: 8 }}>
+              <Button
+                type="primary"
+                icon={<UserAddOutlined />}
+                onClick={() => navigate(`/agent/leads/new?productType=${selectedProduct.productType}&productId=${selectedProduct._id}`)}
+                style={{ background: 'linear-gradient(90deg,#7C3AED,#0EA5E9)', border: 'none', fontWeight: 700, width: isMobile ? '100%' : 'auto' }}
+              >
+                Refer a client
+              </Button>
+            </div>
+          </>
+        )}
+      </Modal>
+
+      <Modal
+        open={!!tiersProduct}
+        onCancel={() => setTiersProduct(null)}
+        footer={null}
+        width={isSuperAgent ? 620 : 520}
+        destroyOnClose
+        title={tiersProduct ? `${tiersProduct.name} — Salary Tiers` : null}
+      >
+        {tiersProduct && (
+          <>
+            <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 12 }}>
+              The client's monthly salary decides the reward. Salary below the lowest tier can't be submitted for this card.
+            </Typography.Text>
+            <Table
+              size="small"
+              pagination={false}
+              rowKey="minimumSalary"
+              scroll={{ x: 'max-content' }}
+              dataSource={sortTiers(tiersProduct.commissionBrackets)}
+              columns={[
+                {
+                  title: 'Monthly Salary',
+                  render: (_, b) => <span style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>{aedSymbol()}{tierRangeText(tiersProduct.commissionBrackets, b.minimumSalary)}</span>,
+                },
+                {
+                  title: 'Card Fee',
+                  render: (_, b) => b.feeType ? <Tag color={feeTypeColors(b.feeType).tag} style={{ fontSize: 10, margin: 0 }}>{feeTypeLabel(b.feeType)}</Tag> : '—',
+                },
+                {
+                  title: isSuperAgent ? 'Your Lead' : 'Your Reward',
+                  align: 'right',
+                  render: (_, b) => <span style={{ fontWeight: 700, color: '#16a34a' }}>{aed(ownLeadReward(b, 'credit_card', isSuperAgent))}</span>,
+                },
+                ...(isSuperAgent ? [{
+                  title: isSmallAgency ? "Agent's Lead" : 'Sub-agent Lead',
+                  align: 'right',
+                  render: (_, b) => <span style={{ fontWeight: 700, color: '#7C3AED' }}>{aed(agentLeadShare(b))}</span>,
+                }] : []),
+              ]}
+            />
+            {isSuperAgent && (
+              <Typography.Text type="secondary" style={{ display: 'block', fontSize: 11, marginTop: 8 }}>
+                {isSmallAgency
+                  ? "Your Lead = what you earn on your own lead. Agent's Lead = what you earn when one of your agents submits it."
+                  : 'Your Lead = what you earn on your own lead. Sub-agent Lead = what you earn (SA Differ) when one of your sub-agents submits it.'}
+              </Typography.Text>
+            )}
           </>
         )}
       </Modal>

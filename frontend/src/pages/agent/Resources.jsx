@@ -140,8 +140,8 @@ function LibraryTab() {
   return (
     <>
       <div style={{ display: 'flex', gap: 8, marginBottom: 20, flexWrap: 'wrap' }}>
-        <Select allowClear placeholder="All Banks" value={bankFilter} onChange={setBankFilter} options={bankOptions} style={{ width: 200 }} />
-        <Select allowClear placeholder="All Types" value={typeFilter} onChange={setTypeFilter} options={TYPE_OPTIONS} style={{ width: 200 }} />
+        <Select showSearch optionFilterProp="label" allowClear placeholder="All Banks" value={bankFilter} onChange={setBankFilter} options={bankOptions} style={{ flex: '1 1 140px', maxWidth: 200 }} />
+        <Select allowClear placeholder="All Types" value={typeFilter} onChange={setTypeFilter} options={TYPE_OPTIONS} style={{ flex: '1 1 140px', maxWidth: 200 }} />
       </div>
 
       {loading ? (

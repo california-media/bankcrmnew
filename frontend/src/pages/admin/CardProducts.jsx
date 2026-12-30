@@ -5,24 +5,41 @@ import {
 } from 'antd';
 import { PlusOutlined, EditOutlined, DeleteOutlined, MinusCircleOutlined, SearchOutlined, UploadOutlined, SettingOutlined, CheckOutlined, CloseOutlined } from '@ant-design/icons';
 import QuillEditor from '../../components/QuillEditor';
+
+// Card content editors: default toolbar plus a link button.
+const CARD_EDITOR_OPTIONS = {
+  modules: {
+    toolbar: [
+      [{ header: [2, 3, false] }],
+      ['bold', 'italic'],
+      [{ list: 'ordered' }, { list: 'bullet' }],
+      ['link'],
+      ['clean'],
+    ],
+  },
+};
 import api from '../../api/client';
 import BulkToggleBar from '../../components/BulkToggleBar';
+import BadgeIconSelect from '../../components/BadgeIconSelect';
+import CardTypeSelect from '../../components/CardTypeSelect';
+import { cardTypeLabel, cardTypesOf } from '../../utils/cardTypes';
 import { feeTypeLabel, feeTypeColors } from '../../utils/cardFee';
-import { aed } from '../../utils/dirham';
+import { aed, aedSymbol } from '../../utils/dirham';
+import { isSalaryBased, sortTiers, tierUpperSalary, tierRangeText } from '../../utils/salaryTiers';
+import { withTier, onlyLowestTier } from '../../utils/tierRows';
 
+
+// Placeholders mirror the website's default tooltip text (credit-cards-in-uae.html).
+const WEBSITE_TOOLTIPS = [
+  { name: 'feeTooltip', label: 'Annual Fee', placeholder: 'Default: text for the selected Card Fee (Free, Paid, Free*(T&C), First year Free*)' },
+  { name: 'rateTooltip', label: 'Rate', placeholder: 'Default: The monthly charge on your unpaid card balance.' },
+  { name: 'salaryTooltip', label: 'Minimum Salary', placeholder: 'Default: The lowest monthly salary needed to apply for this card. If you earn less, you may not qualify.' },
+  { name: 'transferTooltip', label: 'Salary Transfer', placeholder: 'Default: Whether you must receive your salary in this bank to apply.' },
+];
 
 const UPLOADS_BASE = import.meta.env.VITE_UPLOADS_BASE || (import.meta.env.VITE_API_URL || 'http://localhost:8000/api').replace(/\/api$/, '/uploads');
 
-const CARD_TYPES = [
-  { value: 'regular', label: 'Regular' },
-  { value: 'premium', label: 'Premium' },
-  { value: 'rewards_lifestyle', label: 'Rewards & Lifestyle' },
-  { value: 'travel', label: 'Travel' },
-  { value: 'ecommerce', label: 'E-Commerce' },
-  { value: 'legacy', label: 'Legacy' },
-];
-
-const CARD_TYPE_LABEL = Object.fromEntries(CARD_TYPES.map((t) => [t.value, t.label]));
+const CARD_TYPE_COLORS = { regular: 'blue', premium: 'gold', rewards_lifestyle: 'green', cashback: 'lime', islamic: 'geekblue', travel: 'cyan', ecommerce: 'purple', legacy: 'volcano' };
 
 
 function CardProducts() {
@@ -44,6 +61,15 @@ function CardProducts() {
   const [keyFeaturesHtml, setKeyFeaturesHtml] = useState('');
   const [additionalBenefitsHtml, setAdditionalBenefitsHtml] = useState('');
   const [form] = Form.useForm();
+  // Form-only: Fixed = one bracket, Salary-based = 2+ tiers picked by the
+  // client's salary. Not stored — a card with 2+ brackets is salary-based.
+  const commissionType = Form.useWatch('commissionType', form);
+  // preserve: read the stored list — in Salary-based mode the list renders a
+  // table, not inputs, and the form only reports list values through inputs.
+  const bracketRows = Form.useWatch('commissionBrackets', { form, preserve: true }) || [];
+  const [tierForm] = Form.useForm();
+  const [tierModal, setTierModal] = useState(null);
+  const tierFrom = Form.useWatch('minimumSalary', tierForm);
 
   const [categories, setCategories] = useState([]);
   const [catModalOpen, setCatModalOpen] = useState(false);
@@ -51,6 +77,54 @@ function CardProducts() {
   const [editingCat, setEditingCat] = useState(null);
   const [catSaving, setCatSaving] = useState(false);
   const [autoTagging, setAutoTagging] = useState(false);
+  const [badgeIcons, setBadgeIcons] = useState([]);
+  const [cardTypes, setCardTypes] = useState([]);
+  const cardTypeLabels = Object.fromEntries(cardTypes.map((t) => [t.key, t.label]));
+
+  const fetchCardTypes = async () => {
+    try {
+      const { data } = await api.get('/card-types');
+      setCardTypes(data);
+    } catch {
+      message.error('Failed to load card types');
+    }
+  };
+
+  // A type was added / renamed / deleted from the Card Type dropdown. A delete already
+  // removed it from saved cards; drop it from the open form too.
+  const onCardTypesChanged = ({ type, key, updatedCards }) => {
+    fetchCardTypes();
+    if (type === 'delete') {
+      const current = form.getFieldValue('cardTypes') || [];
+      if (current.includes(key)) form.setFieldValue('cardTypes', current.filter((k) => k !== key));
+    }
+    if (updatedCards) load();
+  };
+
+  const fetchBadgeIcons = async () => {
+    try {
+      const { data } = await api.get('/badge-icons');
+      setBadgeIcons(data);
+    } catch {
+      message.error('Failed to load badge emojis');
+    }
+  };
+
+  // An emoji was added / edited / deleted from a badge dropdown. The backend already
+  // changed the saved cards; mirror that in the open form and the cards table, so a
+  // later save doesn't write the old emoji back.
+  const onBadgeIconsChanged = ({ type, emoji, oldEmoji, updatedCards }) => {
+    fetchBadgeIcons();
+    const from = type === 'edit' ? oldEmoji : type === 'delete' ? emoji : null;
+    const to = type === 'edit' ? emoji : '';
+    if (from && from !== to) {
+      const badges = form.getFieldValue('rewardBadges') || [];
+      if (badges.some((b) => b?.icon === from)) {
+        form.setFieldValue('rewardBadges', badges.map((b) => (b?.icon === from ? { ...b, icon: to } : b)));
+      }
+    }
+    if (updatedCards) load();
+  };
 
   const fetchCategories = async () => {
     try {
@@ -90,7 +164,7 @@ function CardProducts() {
     }
   };
 
-  useEffect(() => { load(); fetchCategories(); }, []);
+  useEffect(() => { load(); fetchCategories(); fetchBadgeIcons(); fetchCardTypes(); }, []);
 
   const addCategory = async () => {
     if (!catName.trim()) return;
@@ -144,7 +218,7 @@ function CardProducts() {
   const openCreate = () => {
     setEditing(null);
     form.resetFields();
-    form.setFieldsValue({ isActive: true, agentVisible: true, sendConsent: true, websiteVisible: true });
+    form.setFieldsValue({ isActive: true, agentVisible: true, sendConsent: true, websiteVisible: true, commissionType: 'fixed' });
     setFileList([]);
     setBenefitsHtml('');
     setFeesHtml('');
@@ -157,7 +231,7 @@ function CardProducts() {
     setEditing(c);
     form.setFieldsValue({
       name: c.name,
-      cardType: c.cardType,
+      cardTypes: cardTypesOf(c),
       bank: c.bank?._id,
       agency: c.agency?._id,
       assignedAgencies: (c.assignedAgencies || []).map((a) => a?._id || a),
@@ -167,7 +241,8 @@ function CardProducts() {
       websiteVisible: c.websiteVisible !== false,
       clawbackMonths: c.clawbackMonths || 0,
       clawbackDays: c.clawbackDays ?? 30,
-      commissionBrackets: c.commissionBrackets || [],
+      commissionType: isSalaryBased(c.commissionBrackets) ? 'salary_based' : 'fixed',
+      commissionBrackets: isSalaryBased(c.commissionBrackets) ? sortTiers(c.commissionBrackets) : (c.commissionBrackets || []),
       cashbackCategories: (c.cashbackCategories || []).map((cat) => ({
         category: cat.category?._id || cat.category,
         rate: cat.rate ?? null,
@@ -180,6 +255,12 @@ function CardProducts() {
         labelOrText: b.labelOrText || '',
       })),
       rate: c.rate || '',
+      feeTooltip: c.feeTooltip || '',
+      rateTooltip: c.rateTooltip || '',
+      salaryTooltip: c.salaryTooltip || '',
+      transferTooltip: c.transferTooltip || '',
+      salaryTransfer: c.salaryTransfer || '',
+      feeNotes: c.feeNotes || [],
       redirectUrl: c.redirectUrl || '',
       redirectActive: c.redirectActive || false,
       referralVisible: c.referralVisible || false,
@@ -201,13 +282,16 @@ function CardProducts() {
     try {
       const fd = new FormData();
       fd.append('name', values.name);
-      fd.append('cardType', values.cardType);
+      fd.append('cardTypes', JSON.stringify(values.cardTypes || []));
       fd.append('bank', values.bank);
       if (values.agency) fd.append('agency', values.agency);
       fd.append('assignedAgencies', JSON.stringify(values.assignedAgencies || []));
       fd.append('clawbackMonths', values.clawbackMonths || 0);
       fd.append('clawbackDays', values.clawbackDays || 0);
-      fd.append('commissionBrackets', JSON.stringify(values.commissionBrackets || []));
+      // Stored list, not values.commissionBrackets — see bracketRows above.
+      const storedBrackets = form.getFieldValue('commissionBrackets') || [];
+      const brackets = values.commissionType === 'salary_based' ? sortTiers(storedBrackets) : storedBrackets;
+      fd.append('commissionBrackets', JSON.stringify(brackets));
       fd.append('cashbackCategories', JSON.stringify(values.cashbackCategories || []));
       fd.append('rewardBadges', JSON.stringify(values.rewardBadges || []));
       fd.append('benefits', benefitsHtml);
@@ -219,6 +303,12 @@ function CardProducts() {
       fd.append('sendConsent', values.sendConsent !== false ? 'true' : 'false');
       fd.append('websiteVisible', values.websiteVisible !== false ? 'true' : 'false');
       fd.append('rate', values.rate || '');
+      fd.append('feeTooltip', values.feeTooltip || '');
+      fd.append('rateTooltip', values.rateTooltip || '');
+      fd.append('salaryTooltip', values.salaryTooltip || '');
+      fd.append('transferTooltip', values.transferTooltip || '');
+      fd.append('salaryTransfer', values.salaryTransfer || '');
+      fd.append('feeNotes', JSON.stringify(values.feeNotes || []));
       fd.append('redirectUrl', values.redirectUrl || '');
       fd.append('redirectActive', values.redirectActive ? 'true' : 'false');
       fd.append('referralVisible', values.referralVisible ? 'true' : 'false');
@@ -235,9 +325,43 @@ function CardProducts() {
       }
       setOpen(false);
       load();
+      fetchBadgeIcons(); // "used on N cards" counts
+      fetchCardTypes();
     } catch (err) {
       message.error(err.response?.data?.message || 'Save failed');
     }
+  };
+
+  // Switching to Fixed keeps only the lowest tier (Cancel undoes it).
+  const onCommissionTypeChange = (type) => {
+    const rows = form.getFieldValue('commissionBrackets') || [];
+    if (type === 'fixed' && rows.length > 1) {
+      form.setFieldValue('commissionBrackets', onlyLowestTier(rows));
+      message.info('Kept the lowest tier only. Save to apply, or Cancel to undo.');
+    }
+    form.setFields([{ name: 'commissionBrackets', errors: [] }]);
+  };
+
+  // Salary tiers are edited one at a time in their own popup (index null = new tier).
+  const openTierModal = (index) => {
+    tierForm.resetFields();
+    tierForm.setFieldsValue(index == null ? { feeType: 'free' } : bracketRows[index]);
+    setTierModal({ index });
+  };
+
+  const saveTier = async () => {
+    try {
+      const tier = await tierForm.validateFields();
+      const rows = form.getFieldValue('commissionBrackets') || [];
+      form.setFieldValue('commissionBrackets', withTier(rows, tierModal.index, tier));
+      form.setFields([{ name: 'commissionBrackets', errors: [] }]);
+      setTierModal(null);
+    } catch { /* validation errors shown inline */ }
+  };
+
+  const removeTier = (index) => {
+    const rows = form.getFieldValue('commissionBrackets') || [];
+    form.setFieldValue('commissionBrackets', rows.filter((_, i) => i !== index));
   };
 
   const onDelete = async (id) => {
@@ -245,6 +369,8 @@ function CardProducts() {
       await api.delete(`/card-products/${id}`);
       message.success('Card product deleted');
       load();
+      fetchBadgeIcons();
+      fetchCardTypes();
     } catch (err) {
       message.error(err.response?.data?.message || 'Delete failed');
     }
@@ -324,17 +450,19 @@ function CardProducts() {
       title: 'Image',
       width: 70,
       render: (_, row) => row.cardImage
-        ? <img src={`${UPLOADS_BASE}/card-images/${row.cardImage}`} alt="" style={{ width: 52, height: 34, objectFit: 'contain', borderRadius: 4, border: '1px solid #e2e8f0' }} />
+        ? <img src={`${UPLOADS_BASE}/card-images/${row.cardImage}`} alt="" onClick={() => openEdit(row)} style={{ width: 52, height: 34, objectFit: 'contain', borderRadius: 4, border: '1px solid #e2e8f0', cursor: 'pointer' }} />
         : <span style={{ color: '#cbd5e1', fontSize: 12 }}>—</span>,
     },
-    { title: 'Card Name', dataIndex: 'name', render: (v) => <span style={{ fontWeight: 600 }}>{v}</span> },
+    { title: 'Card Name', dataIndex: 'name', render: (v, row) => <span onClick={() => openEdit(row)} style={{ fontWeight: 600, cursor: 'pointer' }}>{v}</span> },
     {
       title: 'Type',
-      dataIndex: 'cardType',
-      render: (v) => {
-        const colors = { regular: 'blue', premium: 'gold', rewards_lifestyle: 'green', travel: 'cyan', ecommerce: 'purple', legacy: 'volcano' };
-        return <Tag color={colors[v] || 'default'}>{CARD_TYPE_LABEL[v] || v}</Tag>;
-      },
+      render: (_, row) => (
+        <Space size={[0, 4]} wrap>
+          {cardTypesOf(row).map((k) => (
+            <Tag key={k} color={CARD_TYPE_COLORS[k] || 'default'}>{cardTypeLabel(cardTypeLabels, k)}</Tag>
+          ))}
+        </Space>
+      ),
     },
     { title: 'Bank', render: (_, row) => row.bank?.name || '—' },
     { title: 'Rate', dataIndex: 'rate', render: (v) => v ? <Tag color="blue">{v}</Tag> : <span style={{ color: '#cbd5e1' }}>—</span> },
@@ -344,11 +472,14 @@ function CardProducts() {
       render: (_, row) => {
         const b = row.commissionBrackets || [];
         if (!b.length) return <Typography.Text type="secondary">—</Typography.Text>;
+        const salaryBased = isSalaryBased(b);
         return (
           <Space direction="vertical" size={2}>
-            {b.map((br, i) => (
+            {(salaryBased ? sortTiers(b) : b).map((br, i) => (
               <Typography.Text key={i} style={{ fontSize: 12 }}>
-                ≥ {aed(br.minimumSalary)} → R: {aed(br.receivable)} / P: {aed(br.payable)}
+                {salaryBased
+                  ? <span style={{ whiteSpace: 'nowrap' }}>{aedSymbol()}{tierRangeText(b, br.minimumSalary)}</span>
+                  : <>≥ {aed(br.minimumSalary)}</>} → R: {aed(br.receivable)} / P: {aed(br.payable)}
                 {br.feeType && <Tag color={feeTypeColors(br.feeType).tag} style={{ marginLeft: 4, fontSize: 10 }}>{feeTypeLabel(br.feeType)}</Tag>}
               </Typography.Text>
             ))}
@@ -420,9 +551,9 @@ function CardProducts() {
 
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
         <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, color: '#0f172a' }}>Card Products</h2>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <Button loading={autoTagging} onClick={autoTagCashback}>Auto-Tag Cashback</Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>Add Card</Button>
         </div>
@@ -438,6 +569,7 @@ function CardProducts() {
           style={{ width: 260, maxWidth: '100%', flexShrink: 1, borderRadius: 6 }}
         />
         <Select
+          showSearch optionFilterProp="label"
           allowClear
           placeholder="All Banks"
           value={bankFilter}
@@ -446,6 +578,7 @@ function CardProducts() {
           style={{ width: 180, maxWidth: '100%', flexShrink: 1, borderRadius: 6 }}
         />
         <Select
+          showSearch optionFilterProp="label"
           allowClear
           placeholder="All Agencies"
           value={agencyFilter}
@@ -454,6 +587,7 @@ function CardProducts() {
           style={{ width: 180, maxWidth: '100%', flexShrink: 1 }}
         />
         <Select
+          showSearch optionFilterProp="label"
           allowClear
           placeholder="All Categories"
           value={categoryFilter}
@@ -495,20 +629,25 @@ function CardProducts() {
       >
         <Form form={form} layout="vertical">
           <Row gutter={16}>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="name" label="Card Name" rules={[{ required: true, message: 'Card name is required' }]}>
                 <Input placeholder="e.g. Emirates NBD Signature Card" />
               </Form.Item>
             </Col>
-            <Col span={12}>
-              <Form.Item name="cardType" label="Card Type" rules={[{ required: true, message: 'Card type is required' }]}>
-                <Select options={CARD_TYPES} placeholder="Select card type" />
+            <Col xs={24} sm={12}>
+              <Form.Item
+                name="cardTypes"
+                label="Card Type"
+                tooltip="Pick one or more. The first one is the card's main type, used by the app and website. Add, rename or delete types inside the dropdown."
+                rules={[{ required: true, type: 'array', min: 1, message: 'Pick at least one card type' }]}
+              >
+                <CardTypeSelect types={cardTypes} onListChange={onCardTypesChanged} />
               </Form.Item>
             </Col>
           </Row>
 
           <Row gutter={16}>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="bank" label="Bank" rules={[{ required: true, message: 'Bank is required' }]}>
                 <Select
                   showSearch
@@ -518,7 +657,7 @@ function CardProducts() {
                 />
               </Form.Item>
             </Col>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="agency" label="Agency" rules={[{ required: true, message: 'Agency is required' }]}>
                 <Select
                   showSearch
@@ -546,7 +685,7 @@ function CardProducts() {
           </Form.Item>
 
           <Row gutter={16}>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item label="Card Image">
                 <Upload
                   listType="picture-card"
@@ -571,7 +710,7 @@ function CardProducts() {
                 </Typography.Text>
               </Form.Item>
             </Col>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item
                 name="clawbackDays"
                 label="Clawback Period (days)"
@@ -584,12 +723,76 @@ function CardProducts() {
           </Row>
 
           <Divider orientation="left" style={{ fontSize: 13 }}>Commission Brackets</Divider>
+          <Form.Item
+            name="commissionType"
+            label="Commission Type"
+            tooltip="Fixed: one commission for every client. Salary-based: different commission per salary range — the client's salary on the lead picks the tier."
+            initialValue="fixed"
+            style={{ marginBottom: 8 }}
+          >
+            <Select style={{ width: 220 }} onChange={onCommissionTypeChange} options={[
+              { value: 'fixed', label: 'Fixed' },
+              { value: 'salary_based', label: 'Salary-based' },
+            ]} />
+          </Form.Item>
           <Typography.Text type="secondary" style={{ display: 'block', marginBottom: 12, fontSize: 12 }}>
-            Receivable = gross commission from bank (AED). Payable = agent commission (AED). Highest eligible bracket applies.
+            {commissionType === 'salary_based'
+              ? "One line per salary range. Add or edit a tier to set its commission — the range end fills itself from the next tier. A client salary below the lowest tier can't be submitted for this card."
+              : 'Receivable = gross commission from bank (AED). Payable = agent commission (AED). Highest eligible bracket applies.'}
           </Typography.Text>
 
-          <Form.List name="commissionBrackets">
-            {(fields, { add, remove }) => (
+          <Form.List
+            name="commissionBrackets"
+            rules={[{
+              validator: async (_, rows) => {
+                if (form.getFieldValue('commissionType') !== 'salary_based') return;
+                if (!rows || rows.length < 2) throw new Error('Salary-based cards need at least 2 tiers');
+                const froms = rows.map((r) => r?.minimumSalary).filter((v) => v != null);
+                if (new Set(froms).size !== froms.length) throw new Error("Two tiers can't start at the same salary");
+              },
+            }]}
+          >
+            {(fields, { add, remove }, { errors }) => commissionType === 'salary_based' ? (
+              <>
+                <Table
+                  size="small"
+                  pagination={false}
+                  rowKey="_idx"
+                  dataSource={bracketRows.map((r, i) => ({ ...r, _idx: i }))}
+                  locale={{ emptyText: 'No tiers yet — add at least 2' }}
+                  style={{ marginBottom: 8 }}
+                  columns={[
+                    { title: 'Salary (AED)', render: (_, r) => <span style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>{aedSymbol()}{tierRangeText(bracketRows, r.minimumSalary)}</span> },
+                    { title: 'Receivable', render: (_, r) => aed(r.receivable) },
+                    { title: 'Payable', render: (_, r) => aed(r.payable) },
+                    { title: 'SA Differ', render: (_, r) => aed(r.agencyOverride) },
+                    {
+                      title: 'Card Fee',
+                      render: (_, r) => (
+                        <>
+                          {r.feeType && <Tag color={feeTypeColors(r.feeType).tag} style={{ fontSize: 10 }}>{feeTypeLabel(r.feeType)}</Tag>}
+                          {r.annualFeeAmount != null && <span style={{ fontSize: 11, color: '#64748b' }}>{aed(r.annualFeeAmount)}</span>}
+                        </>
+                      ),
+                    },
+                    {
+                      title: '',
+                      align: 'right',
+                      render: (_, r) => (
+                        <Space size={4}>
+                          <Button size="small" icon={<EditOutlined />} onClick={() => openTierModal(r._idx)} />
+                          <Button size="small" danger icon={<DeleteOutlined />} onClick={() => removeTier(r._idx)} />
+                        </Space>
+                      ),
+                    },
+                  ]}
+                />
+                <Button type="dashed" onClick={() => openTierModal(null)} icon={<PlusOutlined />} block>
+                  Add Salary Tier
+                </Button>
+                <Form.ErrorList errors={errors} />
+              </>
+            ) : (
               <>
                 {fields.map(({ key, name, ...restField }) => (
                   <Space key={key} align="baseline" style={{ display: 'flex', marginBottom: 8 }} wrap>
@@ -642,6 +845,7 @@ function CardProducts() {
                         { value: 'free', label: 'Free' },
                         { value: 'paid', label: 'Paid' },
                         { value: 'free_tnc', label: 'Free*(T&C)' },
+                        { value: 'first_year_free', label: 'First year Free*' },
                       ]} />
                     </Form.Item>
                     <Form.Item
@@ -658,15 +862,18 @@ function CardProducts() {
                     />
                   </Space>
                 ))}
-                <Button type="dashed" onClick={() => add()} icon={<PlusOutlined />} block>
-                  Add Bracket
-                </Button>
+                {fields.length === 0 && (
+                  <Button type="dashed" onClick={() => add()} icon={<PlusOutlined />} block>
+                    Add Bracket
+                  </Button>
+                )}
+                <Form.ErrorList errors={errors} />
               </>
             )}
           </Form.List>
 
           <Divider orientation="left" style={{ fontSize: 13 }}>Cashback Categories</Divider>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
             <Typography.Text type="secondary" style={{ fontSize: 12, maxWidth: 420 }}>
               Add spend categories and their cashback % rate for this card.
             </Typography.Text>
@@ -686,6 +893,7 @@ function CardProducts() {
                       style={{ marginBottom: 0 }}
                     >
                       <Select
+                        showSearch optionFilterProp="label"
                         style={{ width: 200 }}
                         placeholder="Category"
                         options={categories.map((c) => ({ value: c._id, label: c.name }))}
@@ -714,7 +922,7 @@ function CardProducts() {
 
           <Divider orientation="left" style={{ fontSize: 13 }}>Reward Badges</Divider>
           <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 12 }}>
-            Up to 3 highlight badges shown on the card. Use an emoji icon, choose percent or text type.
+            Up to 3 highlight badges shown on the card. Pick an emoji (add, edit or delete emojis inside its dropdown), choose percent or text type.
           </Typography.Text>
 
           <Form.List name="rewardBadges">
@@ -723,7 +931,7 @@ function CardProducts() {
                 {fields.map(({ key, name }) => (
                   <Space key={key} align="baseline" style={{ display: 'flex', marginBottom: 8 }} wrap>
                     <Form.Item name={[name, 'icon']} style={{ marginBottom: 0 }}>
-                      <Input placeholder="🎁" style={{ width: 64, textAlign: 'center', fontSize: 18 }} maxLength={4} />
+                      <BadgeIconSelect icons={badgeIcons} onListChange={onBadgeIconsChanged} />
                     </Form.Item>
                     <Form.Item
                       name={[name, 'valueType']}
@@ -777,22 +985,26 @@ function CardProducts() {
 
           <Divider orientation="left" style={{ fontSize: 13 }}>Rate & Redirect</Divider>
           <Row gutter={16}>
-            <Col span={4}>
+            <Col xs={24} sm={12} md={4}>
               <Form.Item name="rate" label="Interest Rate">
                 <Input placeholder="e.g. 3.99%/mo" />
               </Form.Item>
             </Col>
-            <Col span={11}>
-              <Form.Item name="redirectUrl" label="Redirect URL after submission">
+            <Col xs={24} sm={12} md={11}>
+              <Form.Item
+                name="redirectUrl"
+                label="Redirect URL after submission"
+                tooltip="Write {LEAD_NUMBER} anywhere in the link (e.g. utm_term={LEAD_NUMBER}). When a client is redirected it's replaced with their lead number, like LD-944913-0005, so the partner can match the client to our lead."
+              >
                 <Input placeholder="https://app.mysilah.ae/apply/..." />
               </Form.Item>
             </Col>
-            <Col span={5}>
+            <Col xs={12} md={5}>
               <Form.Item name="redirectActive" label="Redirect Active" valuePropName="checked">
                 <Switch />
               </Form.Item>
             </Col>
-            <Col span={4}>
+            <Col xs={12} md={4}>
               <Form.Item name="isActive" label="Product Active" valuePropName="checked">
                 <Switch checkedChildren="Active" unCheckedChildren="Inactive" />
               </Form.Item>
@@ -800,17 +1012,17 @@ function CardProducts() {
           </Row>
           <Row gutter={16}>
             
-             <Col span={6}>
+             <Col xs={12} md={6}>
               <Form.Item name="agentVisible" label="Visible in Agent Panel" valuePropName="checked">
                 <Switch checkedChildren="Visible" unCheckedChildren="Hidden" />
               </Form.Item>
             </Col>
-            <Col span={6}>
+            <Col xs={12} md={6}>
               <Form.Item name="websiteVisible" label="Visible in Website" valuePropName="checked">
                 <Switch checkedChildren="Visible" unCheckedChildren="Hidden" />
               </Form.Item>
             </Col>
-            <Col span={6}>
+            <Col xs={12} md={6}>
               <Form.Item
                 name="sendConsent"
                 label="Send Consent Message"
@@ -820,7 +1032,7 @@ function CardProducts() {
                 <Switch checkedChildren="On" unCheckedChildren="Off" />
               </Form.Item>
             </Col>
-            <Col span={6}>
+            <Col xs={12} md={6}>
               <Form.Item
                 name="referralVisible"
                 label="Show on Referral Form"
@@ -832,6 +1044,52 @@ function CardProducts() {
             </Col>
           </Row>
 
+
+          <Divider orientation="left" style={{ fontSize: 13 }}>Website: Fees Charges & Eligibility</Divider>
+          <Typography.Text type="secondary" style={{ display: 'block', marginBottom: 12, fontSize: 12 }}>
+            Annual Fee, Rate and Minimum Salary come from Card Fee, Interest Rate and Commission Brackets above.
+          </Typography.Text>
+          <Form.Item name="salaryTransfer" label="Salary Transfer" initialValue="">
+            <Select style={{ width: 220 }} options={[
+              { value: '', label: 'Not specified' },
+              { value: 'required', label: 'Required' },
+              { value: 'not_required', label: 'Not required' },
+            ]} />
+          </Form.Item>
+          <Typography.Text strong style={{ display: 'block', fontSize: 13 }}>More Details</Typography.Text>
+          <Typography.Text type="secondary" style={{ display: 'block', marginBottom: 8, fontSize: 12 }}>
+            Shown on the website card under View details → Fees Charges & Eligibility, as bullet points below the Annual Fee, Rate, Minimum Salary and Salary Transfer boxes. Text before the first colon shows in bold.
+          </Typography.Text>
+          <Form.List name="feeNotes">
+            {(fields, { add, remove }) => (
+              <>
+                {fields.map(({ key, name, ...restField }) => (
+                  <div key={key} style={{ display: 'flex', gap: 8, alignItems: 'baseline', marginBottom: 8 }}>
+                    <Form.Item {...restField} name={name} rules={[{ required: true, whitespace: true, message: 'Required' }]} style={{ flex: 1, marginBottom: 0 }}>
+                      <Input placeholder="e.g. Annual fee conditions: Year one free, then AED 100 annually" />
+                    </Form.Item>
+                    <MinusCircleOutlined onClick={() => remove(name)} style={{ color: '#ff4d4f', cursor: 'pointer' }} />
+                  </div>
+                ))}
+                <Button type="dashed" onClick={() => add()} icon={<PlusOutlined />} block style={{ marginBottom: 16 }}>
+                  Add Detail
+                </Button>
+              </>
+            )}
+          </Form.List>
+          <Typography.Text strong style={{ display: 'block', fontSize: 13 }}>Tooltips</Typography.Text>
+          <Typography.Text type="secondary" style={{ display: 'block', marginBottom: 12, fontSize: 12 }}>
+            Text shown when a visitor hovers the ⓘ next to each field on the website card. Leave empty to show the default text.
+          </Typography.Text>
+          <Row gutter={16}>
+            {WEBSITE_TOOLTIPS.map((t) => (
+              <Col xs={24} sm={12} key={t.name}>
+                <Form.Item name={t.name} label={t.label}>
+                  <Input.TextArea rows={2} maxLength={300} showCount placeholder={t.placeholder} />
+                </Form.Item>
+              </Col>
+            ))}
+          </Row>
 
           <Divider orientation="left" style={{ fontSize: 13 }}>Product Content</Divider>
           <Tabs
@@ -847,7 +1105,9 @@ function CardProducts() {
                     <QuillEditor
                       value={feesHtml}
                       onChange={setFeesHtml}
-                      style={{ height: 260, marginBottom: 42 }}
+                      style={{ height: 302 }}
+                      options={CARD_EDITOR_OPTIONS}
+                      linkDialog
                     />
                   </>
                 ),
@@ -859,7 +1119,9 @@ function CardProducts() {
                   <QuillEditor
                     value={keyFeaturesHtml}
                     onChange={setKeyFeaturesHtml}
-                    style={{ height: 260, marginBottom: 42 }}
+                    style={{ height: 302 }}
+                    options={CARD_EDITOR_OPTIONS}
+                    linkDialog
                   />
                 ),
               },
@@ -870,7 +1132,9 @@ function CardProducts() {
                   <QuillEditor
                     value={benefitsHtml}
                     onChange={setBenefitsHtml}
-                    style={{ height: 260, marginBottom: 42 }}
+                    style={{ height: 302 }}
+                    options={CARD_EDITOR_OPTIONS}
+                    linkDialog
                   />
                 ),
               },
@@ -881,12 +1145,97 @@ function CardProducts() {
                   <QuillEditor
                     value={additionalBenefitsHtml}
                     onChange={setAdditionalBenefitsHtml}
-                    style={{ height: 260, marginBottom: 42 }}
+                    style={{ height: 302 }}
+                    options={CARD_EDITOR_OPTIONS}
+                    linkDialog
                   />
                 ),
               },
             ]}
           />
+        </Form>
+      </Modal>
+
+      <Modal
+        title={tierModal?.index == null ? 'Add Salary Tier' : 'Edit Salary Tier'}
+        open={!!tierModal}
+        onCancel={() => setTierModal(null)}
+        onOk={saveTier}
+        okText="Save Tier"
+        destroyOnClose
+        width={460}
+      >
+        <Form form={tierForm} layout="vertical">
+          <Row gutter={12}>
+            <Col xs={24} sm={12}>
+              <Form.Item
+                name="minimumSalary"
+                label="Salary From (AED)"
+                rules={[{ required: true, message: 'Required' }, {
+                  validator: async (_, v) => {
+                    if (v != null && bracketRows.some((r, i) => i !== tierModal?.index && r?.minimumSalary === v)) {
+                      throw new Error('Another tier already starts at this salary');
+                    }
+                  },
+                }]}
+              >
+                <InputNumber min={0} step={500} placeholder="e.g. 8000" style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item label="Salary To (AED)" tooltip="Fills itself: one less than the next tier's From. The top tier has no limit.">
+                {(() => {
+                  const others = bracketRows.filter((_, i) => i !== tierModal?.index);
+                  const to = tierUpperSalary(others, tierFrom);
+                  return <Input disabled value={tierFrom == null ? '' : to == null ? 'and above' : to.toLocaleString()} />;
+                })()}
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item
+                name="receivable"
+                label="Receivable (AED)"
+                tooltip="Total commission MySilah earns from the bank for this deal. Everything else (Payable, SA Differ) is paid out of this amount."
+                rules={[{ required: true, message: 'Required' }]}
+              >
+                <InputNumber min={0} step={50} placeholder="800" style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item
+                name="payable"
+                label="Payable (AED)"
+                tooltip="Agent's share — paid to whoever submitted the lead (the agent, or the agency itself if it submitted directly)."
+                rules={[{ required: true, message: 'Required' }]}
+              >
+                <InputNumber min={0} step={50} placeholder="500" style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item
+                name="agencyOverride"
+                label="SA Differ (AED)"
+                tooltip="Extra AED paid to the super agent (or tagging agency) of the submitting agent, on top of the agent's own Payable commission, when this lead disburses. 0 = no override."
+              >
+                <InputNumber min={0} step={10} placeholder="50" style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item name="feeType" label="Card Fee">
+                <Select options={[
+                  { value: 'free', label: 'Free' },
+                  { value: 'paid', label: 'Paid' },
+                  { value: 'free_tnc', label: 'Free*(T&C)' },
+                  { value: 'first_year_free', label: 'First year Free*' },
+                ]} />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item name="annualFeeAmount" label="Annual Fee (AED)" style={{ marginBottom: 0 }}>
+                <InputNumber min={0} step={50} placeholder="e.g. 315" style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+          </Row>
         </Form>
       </Modal>
 
@@ -897,13 +1246,13 @@ function CardProducts() {
         footer={null}
         width={420}
       >
-        <div style={{ display: 'flex', gap: 8, marginBottom: 16, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 8, marginBottom: 16, alignItems: 'center', flexWrap: 'wrap' }}>
           <Input
             placeholder="Category name"
             value={catName}
             onChange={(e) => setCatName(e.target.value)}
             onPressEnter={editingCat ? updateCategory : addCategory}
-            style={{ flex: 1 }}
+            style={{ flex: 1, minWidth: 160 }}
           />
           {editingCat ? (
             <Space size={4}>

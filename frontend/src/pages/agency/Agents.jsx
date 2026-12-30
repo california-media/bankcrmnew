@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Table, Button, Modal, Form, Input, message, Space, Row, Col, Tooltip, Typography } from 'antd';
-import { EditOutlined, UserAddOutlined, TableOutlined, AppstoreOutlined, PoweroffOutlined, CheckCircleOutlined } from '@ant-design/icons';
+import { EditOutlined, UserAddOutlined, TableOutlined, AppstoreOutlined, PoweroffOutlined, CheckCircleOutlined, SearchOutlined } from '@ant-design/icons';
 import api from '../../api/client';
+import { matchesSearch } from '../../utils/search';
 
 const ColHead = ({ children }) => (
   <span style={{ fontSize: 11, fontWeight: 700, color: '#94a3b8', letterSpacing: 0.8, textTransform: 'uppercase' }}>{children}</span>
@@ -30,6 +31,7 @@ function Agents() {
   const [agents, setAgents] = useState([]);
   const [loading, setLoading] = useState(false);
   const [viewMode, setViewMode] = useState('table');
+  const [search, setSearch] = useState('');
 
   const [addOpen, setAddOpen] = useState(false);
   const [addForm] = Form.useForm();
@@ -103,7 +105,7 @@ function Agents() {
     {
       title: <ColHead>Name</ColHead>,
       dataIndex: 'name',
-      render: (v) => <span style={{ fontWeight: 700, fontSize: 14, color: '#0f172a' }}>{v || '—'}</span>,
+      render: (v, row) => <span onClick={() => openEdit(row)} style={{ fontWeight: 700, fontSize: 14, color: '#0f172a', cursor: 'pointer' }}>{v || '—'}</span>,
     },
     {
       title: <ColHead>Email</ColHead>,
@@ -167,6 +169,8 @@ function Agents() {
     },
   ];
 
+  const filteredAgents = agents.filter((a) => matchesSearch(search, a.name, a.email, a.phone, a.referralCode));
+
   return (
     <>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, flexWrap: 'wrap', gap: 12 }}>
@@ -183,13 +187,24 @@ function Agents() {
         Agents you create here are tagged to your agency — their disbursed leads earn your agency an extra commission on top of what the agent earns.
       </Typography.Text>
 
+      <div className="leads-filter-bar" style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
+        <Input
+          allowClear
+          placeholder="Search name, email, phone, code..."
+          prefix={<SearchOutlined />}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          style={{ width: 280, maxWidth: '100%', flexShrink: 1, borderRadius: 6 }}
+        />
+      </div>
+
       {viewMode === 'table' ? (
         <div style={{ border: '1px solid #e2e8f0', borderRadius: 10, overflowX: 'auto' }}>
           <Table
             size="small"
             rowKey="_id"
             loading={loading}
-            dataSource={agents}
+            dataSource={filteredAgents}
             columns={columns}
             tableLayout="fixed"
             scroll={{ x: 'max-content' }}
@@ -198,8 +213,8 @@ function Agents() {
         </div>
       ) : (
         <Row gutter={[14, 14]}>
-          {agents.map((row) => (
-            <Col key={row._id} xs={24} sm={12} lg={8}>
+          {filteredAgents.map((row) => (
+            <Col key={row._id} xs={24} sm={12} lg={8} xxl={6}>
               <div
                 className="lead-card"
                 style={{
@@ -210,7 +225,7 @@ function Agents() {
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 18 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
                     <div style={{
                       width: 44, height: 44, borderRadius: 12,
                       background: 'linear-gradient(135deg, #7C3AED 0%, #8b5cf6 100%)',
@@ -219,9 +234,9 @@ function Agents() {
                     }}>
                       {(row.name || row.email || '?')[0].toUpperCase()}
                     </div>
-                    <div>
+                    <div style={{ minWidth: 0 }}>
                       <div style={{ fontWeight: 700, fontSize: 14, color: '#0f172a', lineHeight: 1.3 }}>{row.name || '—'}</div>
-                      <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>{row.email}</div>
+                      <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2, wordBreak: 'break-word' }}>{row.email}</div>
                     </div>
                   </div>
                   <StatusBadge active={row.isActive} />

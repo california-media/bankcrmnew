@@ -3,6 +3,7 @@ import { Tabs, Button, Input, DatePicker, Typography, Space, Modal, message, Spi
 import { SaveOutlined, EyeOutlined, GlobalOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import api from '../../api/client';
+import { ClawbackPolicyContent } from '../../components/ClawbackPolicyModal';
 
 const { Title, Text } = Typography;
 const { TextArea } = Input;
@@ -13,7 +14,11 @@ const PAGES = [
   { slug: 'privacy-policy', label: 'Privacy Policy',      url: '/privacy-policy.html' },
   { slug: 'cookie-policy',  label: 'Cookies',             url: '/cookie-policy.html' },
   { slug: 'data-policy',    label: 'Data Policy',         url: '/data-policy.html' },
+  // Not a website page: shown to agents in a popup on their first lead submit.
+  { slug: 'clawback-policy', label: 'Clawback Policy',    url: null },
 ];
+
+const CLAWBACK_SLUG = 'clawback-policy';
 
 const PREVIEW_STYLES = `
   .legal-content section { margin-bottom: 36px; }
@@ -41,8 +46,9 @@ const PREVIEW_STYLES = `
   .principle-card p { font-size: 12px; color: #6B7186; margin: 0; line-height: 1.5; }
 `;
 
-function PageEditor({ page, onChange, onSave, saving }) {
+function PageEditor({ slug, page, onChange, onSave, saving }) {
   const [previewOpen, setPreviewOpen] = useState(false);
+  const isClawback = slug === CLAWBACK_SLUG;
   const screens = useBreakpoint();
   const isMobile = !screens.md;
 
@@ -81,9 +87,16 @@ function PageEditor({ page, onChange, onSave, saving }) {
         style={{ fontFamily: 'monospace', fontSize: 12, lineHeight: 1.6 }}
         placeholder="HTML content for the legal page..."
       />
-      <Text type="secondary" style={{ fontSize: 11, marginTop: 4, display: 'block' }}>
-        Enter raw HTML. Use &lt;section&gt;, &lt;h2&gt;, &lt;p&gt;, &lt;ul&gt;, &lt;table&gt; tags. CSS classes: highlight-box, data-table, cookie-table, cookie-toggle, principle-grid, principle-card.
-      </Text>
+      {isClawback ? (
+        <Text type="secondary" style={{ fontSize: 11, marginTop: 4, display: 'block' }}>
+          Shown to agents, super agents and agencies in a popup on their first lead submit. Saving any change to this text asks every agent to read and agree again.
+          CSS classes: cb-cover, cb-highlights / cb-highlight (cb-hl-indigo, cb-hl-red, cb-hl-blue, cb-hl-purple), cb-eyebrow, cb-meta, cb-toc, cb-table, cb-note, cb-alert cb-alert-red, cb-alert cb-alert-amber, cb-support, cb-fineprint.
+        </Text>
+      ) : (
+        <Text type="secondary" style={{ fontSize: 11, marginTop: 4, display: 'block' }}>
+          Enter raw HTML. Use &lt;section&gt;, &lt;h2&gt;, &lt;p&gt;, &lt;ul&gt;, &lt;table&gt; tags. CSS classes: highlight-box, data-table, cookie-table, cookie-toggle, principle-grid, principle-card.
+        </Text>
+      )}
 
       <Modal
         open={previewOpen}
@@ -103,11 +116,17 @@ function PageEditor({ page, onChange, onSave, saving }) {
         styles={{ body: { maxHeight: '70vh', overflowY: 'auto', padding: '20px 28px' } }}
         destroyOnClose
       >
-        <style>{PREVIEW_STYLES}</style>
-        <div
-          className="legal-content"
-          dangerouslySetInnerHTML={{ __html: page.content }}
-        />
+        {isClawback ? (
+          <ClawbackPolicyContent html={page.content} />
+        ) : (
+          <>
+            <style>{PREVIEW_STYLES}</style>
+            <div
+              className="legal-content"
+              dangerouslySetInnerHTML={{ __html: page.content }}
+            />
+          </>
+        )}
       </Modal>
     </div>
   );
@@ -158,6 +177,7 @@ export default function LegalPages() {
     label: label,
     children: (
       <PageEditor
+        slug={slug}
         page={pages[slug]}
         onChange={(updated) => setPages((p) => ({ ...p, [slug]: updated }))}
         onSave={() => handleSave(slug)}
@@ -172,11 +192,11 @@ export default function LegalPages() {
         <div>
           <Title level={4} style={{ margin: 0 }}>Legal Pages</Title>
           <div style={{ fontSize: 13, color: '#64748b', marginTop: 2 }}>
-            Manage Terms, Privacy Policy, Cookies &amp; Data Policy content
+            Manage Terms, Privacy Policy, Cookies, Data Policy &amp; Clawback Policy content
           </div>
         </div>
         <Space>
-          {PAGES.map(({ label, url }) => (
+          {PAGES.filter((p) => p.url).map(({ label, url }) => (
             <Button
               key={url}
               size="small"

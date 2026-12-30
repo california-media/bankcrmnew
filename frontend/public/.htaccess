@@ -2,6 +2,16 @@ Options -MultiViews
 RewriteEngine On
 RewriteBase /
 
+# App link files (iOS universal links, Android App Links) must be JSON.
+<Files "apple-app-site-association">
+  ForceType application/json
+</Files>
+AddType application/json .json
+
+# Agent invite links: /join/<anything> is the standalone landing page (public/join.html), not the SPA. The page
+# checks the code itself and still offers sign-up when it is malformed.
+RewriteRule ^join(/.*)?$ join.html [L]
+
 # Serve existing files/directories directly
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d

@@ -48,7 +48,7 @@ function MyProgressTab() {
         Each reward counts its own set of products (cards, loans, accounts) over its own window — shown on the card below.
       </Typography.Text>
 
-      <Row gutter={16} style={{ marginBottom: 24 }}>
+      <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
         <Col xs={24} md={12}>
           <Card style={{ borderRadius: 14, height: '100%', background: 'linear-gradient(135deg, #7C3AED12, #ffffff)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>

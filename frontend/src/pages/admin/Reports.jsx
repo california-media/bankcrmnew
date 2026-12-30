@@ -1,16 +1,29 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Table, Typography, DatePicker, Select, Button, Card, Row, Col, Statistic, Grid, Tag, Tabs, Input } from 'antd';
+import { Alert, Table, Typography, DatePicker, Select, Button, Card, Row, Col, Statistic, Grid, Tag, Tabs, Input } from 'antd';
 import { DownloadOutlined, ReloadOutlined } from '@ant-design/icons';
 import {
   BarChart, Bar, LineChart, Line, PieChart, Pie, Cell,
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from 'recharts';
 import dayjs from 'dayjs';
+import { useSelector } from 'react-redux';
 import * as XLSX from 'xlsx';
 import api from '../../api/client';
+import { effectiveStatus } from '../../utils/leadViews';
 import { aed } from '../../utils/dirham';
+import { leadAgent, personName } from '../../utils/leadPartner';
+import { isPaidLead, leadProfit, lessBonuses, paidDateOf, paidSlabBonuses, profitBy, profitTotals } from '../../utils/leadProfit';
+import { canSeeSlabBonus } from './payouts/slabBonus';
+import { PRODUCT_LABELS, PRODUCT_PIE_COLORS, countByProduct } from '../../utils/productTypes';
 
 const { useBreakpoint } = Grid;
+
+/** Whole days, both ends included; no range = everything. */
+const inRange = (date, [from, to]) => {
+  if (!from || !to) return true;
+  const d = dayjs(date || null);
+  return d.isValid() && !d.isBefore(from.startOf('day')) && !d.isAfter(to.endOf('day'));
+};
 
 const STATUS_LABELS = {
   submitted: 'Submitted', under_review: 'Under Review', assigned: 'Assigned',
@@ -24,12 +37,13 @@ const STATUS_TAG = {
   submitted: 'blue', under_review: 'gold', assigned: 'cyan',
   approved: 'green', rejected: 'red', disbursed: 'purple',
 };
-const PRODUCT_LABELS = { credit_card: 'Credit Card', loan: 'Loan' };
-const PIE_COLORS = ['#7C3AED', '#0EA5E9'];
+const MARGIN_COLORS = { 'Paid to Agent': '#7C3AED', 'Partner Share': '#f59e0b', 'Slab Bonuses': '#ec4899', Profit: '#0EA5E9' };
 
 function AdminReports({ initialTab = 'overview' }) {
   const screens = useBreakpoint();
   const isMobile = !screens.md;
+  // Half-width pie cards are too narrow below xl for "Name NN%" side labels — show just the %, the legend names the slices.
+  const compactPie = !screens.xl;
 
   const [activeTab, setActiveTab] = useState(initialTab);
   const [leads, setLeads] = useState([]);
@@ -42,6 +56,9 @@ function AdminReports({ initialTab = 'overview' }) {
   const [filterAgency, setFilterAgency] = useState(null);
   const [filterAgent,  setFilterAgent]  = useState(null);
   const [marginSearch, setMarginSearch] = useState('');
+  // Slab bonuses of small agencies, only for the admins who may see them (Margin Report).
+  const showSlabBonus = canSeeSlabBonus(useSelector((st) => st.auth.user)) && initialTab === 'margin';
+  const [slabBonus, setSlabBonus] = useState({ rows: [], failed: false });
 
   const load = async () => {
     setLoading(true);
@@ -60,14 +77,17 @@ function AdminReports({ initialTab = 'overview' }) {
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (!showSlabBonus) return;
+    api.get('/small-agencies/slab-bonuses')
+      .then((res) => setSlabBonus({ rows: res.data.rows || [], failed: false }))
+      .catch(() => setSlabBonus({ rows: [], failed: true }));
+  }, [showSlabBonus]);
+
   const filtered = useMemo(() => {
     let r = leads;
     if (dateRange[0] && dateRange[1]) {
-      const dateField = initialTab === 'margin' ? 'commissionPaidAt' : 'createdAt';
-      r = r.filter(l => {
-        const d = dayjs(l[dateField]);
-        return d.isValid() && !d.isBefore(dateRange[0].startOf('day')) && !d.isAfter(dateRange[1].endOf('day'));
-      });
+      r = r.filter(l => inRange(initialTab === 'margin' ? paidDateOf(l) : l.createdAt, dateRange));
     }
     if (filterStage) r = r.filter(l => String(l.employeeStatus?._id) === filterStage);
     if (filterProduct) r = r.filter(l => l.productType === filterProduct);
@@ -79,12 +99,13 @@ function AdminReports({ initialTab = 'overview' }) {
 
   const kpi = useMemo(() => {
     const total = filtered.length;
-    const disbursed = filtered.filter(l => l.status === 'disbursed').length;
+    // A clawed-back lead counts in Total only, never as approved / disbursed.
+    const disbursed = filtered.filter(l => effectiveStatus(l) === 'disbursed').length;
     return {
       total,
       submitted: filtered.filter(l => l.status === 'submitted').length,
       wip: filtered.filter(l => ['submitted', 'under_review', 'assigned'].includes(l.status)).length,
-      approved: filtered.filter(l => l.status === 'approved').length,
+      approved: filtered.filter(l => effectiveStatus(l) === 'approved').length,
       disbursed,
       rejected: filtered.filter(l => l.status === 'rejected').length,
       conversion: total ? ((disbursed / total) * 100).toFixed(1) : '0.0',
@@ -109,10 +130,7 @@ function AdminReports({ initialTab = 'overview' }) {
     return Object.entries(map).map(([name, count]) => ({ name, count }));
   }, [filtered]);
 
-  const byProduct = useMemo(() => [
-    { name: 'Credit Card', value: filtered.filter(l => l.productType === 'credit_card').length },
-    { name: 'Loan', value: filtered.filter(l => l.productType === 'loan').length },
-  ], [filtered]);
+  const byProduct = useMemo(() => countByProduct(filtered), [filtered]);
 
   const topBanks = useMemo(() => {
     const map = {};
@@ -134,71 +152,61 @@ function AdminReports({ initialTab = 'overview' }) {
     return Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, count]) => ({ name, count }));
   }, [filtered]);
 
-  const paidLeads = useMemo(() => filtered.filter(l => l.commissionStatus === 'paid'), [filtered]);
-
-  const marginKpi = useMemo(() => {
-    const paid = paidLeads.reduce((s, l) => s + (l.commission || 0), 0);
-    const received = paidLeads.reduce((s, l) => s + (l.grossCommission || 0), 0);
-    return { paid, received, margin: received - paid };
-  }, [paidLeads]);
-
-  const marginByAgency = useMemo(() => {
-    const map = {};
-    paidLeads.forEach(l => {
-      const name = l.agency?.name || l.agency?.email || '—';
-      map[name] = (map[name] || 0) + ((l.grossCommission || 0) - (l.commission || 0));
-    });
-    return Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, profit]) => ({ name, profit }));
-  }, [paidLeads]);
-
-  const marginByAgent = useMemo(() => {
-    const map = {};
-    paidLeads.forEach(l => {
-      const name = l.agent?.name || l.agent?.email || '—';
-      map[name] = (map[name] || 0) + ((l.grossCommission || 0) - (l.commission || 0));
-    });
-    return Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, profit]) => ({ name, profit }));
-  }, [paidLeads]);
-
-  const marginByMonth = useMemo(() => {
-    const map = {};
-    for (let i = 11; i >= 0; i--) map[dayjs().subtract(i, 'month').format('MMM YY')] = 0;
-    paidLeads.forEach(l => {
-      const key = dayjs(l.commissionPaidAt || l.createdAt).format('MMM YY');
-      if (key in map) map[key] += (l.grossCommission || 0) - (l.commission || 0);
-    });
-    return Object.entries(map).map(([name, profit]) => ({ name, profit }));
-  }, [paidLeads]);
-
-  const marginSplit = useMemo(() => [
-    { name: 'Paid to Agent', value: marginKpi.paid },
-    { name: 'Profit', value: marginKpi.margin },
-  ], [marginKpi]);
-
-  const topBanksByProfit = useMemo(() => {
-    const map = {};
-    paidLeads.forEach(l => {
-      if (!l.bank?.name) return;
-      map[l.bank.name] = (map[l.bank.name] || 0) + ((l.grossCommission || 0) - (l.commission || 0));
-    });
-    return Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, profit]) => ({ name, profit }));
-  }, [paidLeads]);
-
-  const marginTableData = useMemo(() => paidLeads.map(l => ({
+  const marginRows = useMemo(() => filtered.filter(isPaidLead).map(l => ({
     key: l._id,
     leadNumber: l.leadNumber,
     customerName: l.customerName,
-    agentName: l.agent?.name || l.agent?.email || '—',
+    agentName: personName(leadAgent(l)),
     agencyName: l.agency?.name || l.agency?.email || '—',
-    paidDate: l.commissionPaidAt,
-    paid: l.commission || 0,
-    received: l.grossCommission || 0,
-    profit: (l.grossCommission || 0) - (l.commission || 0),
-  })).filter(r => {
+    bankName: l.bank?.name,
+    paidDate: paidDateOf(l),
+    month: dayjs(paidDateOf(l) || l.createdAt).format('MMM YY'),
+    ...leadProfit(l),
+  })), [filtered]);
+
+  const marginTableData = useMemo(() => {
     const q = marginSearch.trim().toLowerCase();
-    if (!q) return true;
-    return (r.leadNumber || '').toLowerCase().includes(q) || (r.customerName || '').toLowerCase().includes(q);
-  }), [paidLeads, marginSearch]);
+    if (!q) return marginRows;
+    return marginRows.filter(r => (r.leadNumber || '').toLowerCase().includes(q) || (r.customerName || '').toLowerCase().includes(q));
+  }, [marginRows, marginSearch]);
+
+  // A slab bonus belongs to a month of an agency, not to a lead, so it cannot be
+  // split over a bank, a product, an agency or an agent.
+  const slabTotals = useMemo(() => paidSlabBonuses(slabBonus.rows, d => inRange(d, dateRange)), [slabBonus, dateRange]);
+  const slabFiltered = !!(filterProduct || filterBank || filterAgency || filterAgent);
+  const slabPaid = slabFiltered ? 0 : slabTotals.total;
+  // The table can be searched by lead too; the overview cannot.
+  const slabInTable = marginSearch.trim() ? 0 : slabPaid;
+  const slabNote = showSlabBonus && (
+    slabBonus.failed ? 'Slab bonuses could not be loaded, so the profit is shown without them.'
+      : slabTotals.count > 0 && slabFiltered ? 'Slab bonuses paid are left out while you filter by product, bank, agency or agent: a slab bonus is for a whole month, not for one lead.'
+      : slabTotals.count > 0 && activeTab === 'margin' && marginSearch.trim() ? 'Slab bonuses paid are left out while you search: a slab bonus is for a whole month, not for one lead.'
+      : null
+  );
+
+  const marginKpi = useMemo(() => {
+    const totals = profitTotals(marginRows);
+    return { ...totals, margin: lessBonuses(totals.profit, slabPaid) };
+  }, [marginRows, slabPaid]);
+
+  const marginByAgency = useMemo(() => profitBy(marginRows, r => r.agencyName).slice(0, 8), [marginRows]);
+  const marginByAgent = useMemo(() => profitBy(marginRows, r => r.agentName).slice(0, 8), [marginRows]);
+  const topBanksByProfit = useMemo(() => profitBy(marginRows, r => r.bankName).slice(0, 8), [marginRows]);
+
+  const marginByMonth = useMemo(() => {
+    const bonuses = slabFiltered ? [] : slabTotals.items.map(i => ({ month: dayjs(i.date).format('MMM YY'), profit: -i.amount }));
+    const map = new Map(profitBy([...marginRows, ...bonuses], r => r.month).map(m => [m.name, m.profit]));
+    return Array.from({ length: 12 }, (_, i) => dayjs().subtract(11 - i, 'month').format('MMM YY'))
+      .map(name => ({ name, profit: map.get(name) || 0 }));
+  }, [marginRows, slabTotals, slabFiltered]);
+
+  // A loss cannot be drawn as a slice.
+  const marginSplit = useMemo(() => [
+    { name: 'Paid to Agent', value: marginKpi.paid },
+    { name: 'Partner Share', value: marginKpi.share },
+    ...(slabPaid > 0 ? [{ name: 'Slab Bonuses', value: slabPaid }] : []),
+    { name: 'Profit', value: Math.max(0, marginKpi.margin) },
+  ], [marginKpi, slabPaid]);
 
   const bankOptions = useMemo(() =>
     [...new Map(leads.filter(l => l.bank?._id).map(l => [String(l.bank._id), l.bank])).values()]
@@ -232,7 +240,7 @@ function AdminReports({ initialTab = 'overview' }) {
         });
       }
       const row = map.get(key);
-      const s = l.status;
+      const s = effectiveStatus(l); // 'clawed_back' falls in no column
       if (['submitted', 'under_review', 'assigned'].includes(s)) row.newLead++;
       else if (s === 'approved') row.approved++;
       else if (s === 'rejected') row.rejected++;
@@ -264,8 +272,8 @@ function AdminReports({ initialTab = 'overview' }) {
     const hasRange = dateRange[0] && dateRange[1];
     const from = dateRange[0] ? dateRange[0].format('DD-MM-YYYY') : '';
     const to   = dateRange[1] ? dateRange[1].format('DD-MM-YYYY') : '';
-    const cols = ['Lead ID', 'Customer', 'Agent', 'Agency', 'Paid Date', 'Paid', 'Received', 'Profit'];
-    const tot = marginTableData.reduce((a, r) => ({ paid: a.paid + r.paid, received: a.received + r.received, profit: a.profit + r.profit }), { paid: 0, received: 0, profit: 0 });
+    const cols = ['Lead ID', 'Customer', 'Agent', 'Agency', 'Paid Date', 'Paid', 'Partner Share', 'Received', 'Profit'];
+    const tot = profitTotals(marginTableData);
     const aoa = [
       [hasRange ? `Margin Report: ${from} to ${to}` : 'Margin Report — All Time'],
       [],
@@ -273,9 +281,14 @@ function AdminReports({ initialTab = 'overview' }) {
       ...marginTableData.map(r => [
         r.leadNumber || '', r.customerName || '', r.agentName, r.agencyName,
         r.paidDate ? dayjs(r.paidDate).format('DD MMM YYYY') : '',
-        r.paid, r.received, r.profit,
+        r.paid, r.share, r.received, r.profit,
       ]),
-      ['TOTAL', '', '', '', '', tot.paid, tot.received, tot.profit],
+      ['TOTAL', '', '', '', '', tot.paid, tot.share, tot.received, tot.profit],
+      ...(slabInTable > 0 ? [
+        ['Slab bonuses paid', '', '', '', '', '', '', '', -slabInTable],
+        ['PROFIT AFTER SLAB BONUSES', '', '', '', '', '', '', '', lessBonuses(tot.profit, slabInTable)],
+      ] : []),
+      ...(slabNote ? [[], [slabNote]] : []),
     ];
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: cols.length - 1 } }];
@@ -354,9 +367,14 @@ function AdminReports({ initialTab = 'overview' }) {
     },
   ];
 
+  // On phones the filter selects share each row two-up instead of keeping their fixed widths.
+  const filterStyle = (desktop) => (isMobile ? { flex: '1 1 140px', minWidth: 0 } : desktop);
+
   const kpiConfig = [
     ...(initialTab === 'margin' ? [
-      { title: 'Total Paid',     value: marginKpi.paid,     color: '#f97316', money: true },
+      { title: 'Paid to Agents', value: marginKpi.paid,     color: '#f97316', money: true },
+      { title: 'Partner Share',  value: marginKpi.share,    color: '#f59e0b', money: true },
+      ...(slabPaid > 0 ? [{ title: 'Slab Bonuses Paid', value: slabPaid, color: '#ec4899', money: true }] : []),
       { title: 'Total Received', value: marginKpi.received, color: '#0ea5e9', money: true },
       { title: 'Total Margin',   value: marginKpi.margin,   color: '#22c55e', money: true },
     ] : [
@@ -398,7 +416,7 @@ function AdminReports({ initialTab = 'overview' }) {
               placeholder="Search Lead ID / Customer"
               value={marginSearch}
               onChange={e => setMarginSearch(e.target.value)}
-              style={{ width: 220 }}
+              style={isMobile ? { flex: '1 1 100%' } : { width: 220 }}
             />
           )}
           <DatePicker.RangePicker
@@ -408,12 +426,13 @@ function AdminReports({ initialTab = 'overview' }) {
           />
           {initialTab !== 'margin' && (
             <Select
+              showSearch optionFilterProp="label"
               allowClear
               placeholder="All Stages"
               options={labelStatuses.map(s => ({ value: String(s._id), label: s.label }))}
               value={filterStage}
               onChange={setFilterStage}
-              style={{ minWidth: 160 }}
+              style={filterStyle({ minWidth: 160 })}
             />
           )}
           <Select
@@ -422,7 +441,7 @@ function AdminReports({ initialTab = 'overview' }) {
             value={filterProduct}
             onChange={setFilterProduct}
             allowClear
-            style={{ width: 150 }}
+            style={filterStyle({ width: 150 })}
           />
           <Select
             showSearch
@@ -431,7 +450,7 @@ function AdminReports({ initialTab = 'overview' }) {
             value={filterBank}
             onChange={setFilterBank}
             allowClear
-            style={{ width: 160 }}
+            style={filterStyle({ width: 160 })}
             filterOption={(input, opt) => opt.label.toLowerCase().includes(input.toLowerCase())}
           />
           <Select
@@ -441,7 +460,7 @@ function AdminReports({ initialTab = 'overview' }) {
             value={filterAgency}
             onChange={setFilterAgency}
             allowClear
-            style={{ width: 160 }}
+            style={filterStyle({ width: 160 })}
             filterOption={(input, opt) => opt.label.toLowerCase().includes(input.toLowerCase())}
           />
           <Select
@@ -451,7 +470,7 @@ function AdminReports({ initialTab = 'overview' }) {
             value={filterAgent}
             onChange={setFilterAgent}
             allowClear
-            style={{ width: 160 }}
+            style={filterStyle({ width: 160 })}
             filterOption={(input, opt) => opt.label.toLowerCase().includes(input.toLowerCase())}
           />
           <Button icon={<ReloadOutlined />} onClick={resetFilters}>Reset</Button>
@@ -471,10 +490,14 @@ function AdminReports({ initialTab = 'overview' }) {
         ]}
       />
 
+      {slabNote && (
+        <Alert type={slabBonus.failed ? 'warning' : 'info'} showIcon style={{ marginTop: 16, borderRadius: 8 }} title={slabNote} />
+      )}
+
       {activeTab === 'overview' && <>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginBottom: 20, marginTop: 16 }}>
+      <Row gutter={[12, 12]} style={{ marginBottom: 20, marginTop: 16 }}>
         {kpiConfig.map(({ title, value, color, money }) => (
-          <div key={title} style={{ flex: '1 1 130px', minWidth: 120 }}>
+          <Col key={title} xs={12} md={kpiConfig.length > 4 ? 8 : 6} xl={kpiConfig.length > 4 ? 4 : 6}>
             <Card size="small" style={{ borderRadius: 12, borderTop: `3px solid ${color}`, height: '100%' }}>
               <Statistic
                 title={<span style={{ fontSize: 11, color: '#64748b' }}>{title}</span>}
@@ -483,9 +506,9 @@ function AdminReports({ initialTab = 'overview' }) {
                 valueStyle={{ fontSize: 20, fontWeight: 700, color }}
               />
             </Card>
-          </div>
+          </Col>
         ))}
-      </div>
+      </Row>
 
       {initialTab === 'margin' ? (
       <Row gutter={[16, 16]} style={{ marginBottom: 20 }}>
@@ -493,7 +516,7 @@ function AdminReports({ initialTab = 'overview' }) {
           <Card title="Profit by Agency" size="small" style={{ borderRadius: 12 }}>
             {marginByAgency.length ? (
               <ResponsiveContainer width="100%" height={240}>
-                <BarChart data={marginByAgency} margin={{ top: 5, right: 10, left: -20, bottom: 5 }}>
+                <BarChart data={marginByAgency} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
                   <XAxis dataKey="name" tick={{ fontSize: 10 }} />
                   <YAxis tick={{ fontSize: 11 }} />
@@ -513,7 +536,7 @@ function AdminReports({ initialTab = 'overview' }) {
           <Card title="Profit by Agent" size="small" style={{ borderRadius: 12 }}>
             {marginByAgent.length ? (
               <ResponsiveContainer width="100%" height={240}>
-                <BarChart data={marginByAgent} margin={{ top: 5, right: 10, left: -20, bottom: 5 }}>
+                <BarChart data={marginByAgent} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
                   <XAxis dataKey="name" tick={{ fontSize: 10 }} />
                   <YAxis tick={{ fontSize: 11 }} />
@@ -532,7 +555,7 @@ function AdminReports({ initialTab = 'overview' }) {
         <Col xs={24} lg={12}>
           <Card title="Profit Over Time (12 months)" size="small" style={{ borderRadius: 12 }}>
             <ResponsiveContainer width="100%" height={240}>
-              <LineChart data={marginByMonth} margin={{ top: 5, right: 10, left: -20, bottom: 5 }}>
+              <LineChart data={marginByMonth} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
                 <XAxis dataKey="name" tick={{ fontSize: 10 }} />
                 <YAxis tick={{ fontSize: 11 }} />
@@ -550,12 +573,12 @@ function AdminReports({ initialTab = 'overview' }) {
                 <Pie
                   data={marginSplit}
                   cx="50%" cy="50%"
-                  innerRadius={55} outerRadius={85}
+                  innerRadius={50} outerRadius={78}
                   dataKey="value"
-                  label={({ name, percent }) => percent > 0 ? `${name} ${(percent * 100).toFixed(0)}%` : ''}
+                  label={({ name, percent }) => percent > 0 ? (compactPie ? `${(percent * 100).toFixed(0)}%` : `${name} ${(percent * 100).toFixed(0)}%`) : ''}
                   labelLine={false}
                 >
-                  {marginSplit.map((_, i) => <Cell key={i} fill={PIE_COLORS[i]} />)}
+                  {marginSplit.map((m) => <Cell key={m.name} fill={MARGIN_COLORS[m.name]} />)}
                 </Pie>
                 <Tooltip formatter={v => aed(v)} />
                 <Legend />
@@ -625,12 +648,12 @@ function AdminReports({ initialTab = 'overview' }) {
                 <Pie
                   data={byProduct}
                   cx="50%" cy="50%"
-                  innerRadius={55} outerRadius={85}
+                  innerRadius={50} outerRadius={78}
                   dataKey="value"
-                  label={({ name, percent }) => percent > 0 ? `${name} ${(percent * 100).toFixed(0)}%` : ''}
+                  label={({ name, percent }) => percent > 0 ? (compactPie ? `${(percent * 100).toFixed(0)}%` : `${name} ${(percent * 100).toFixed(0)}%`) : ''}
                   labelLine={false}
                 >
-                  {byProduct.map((_, i) => <Cell key={i} fill={PIE_COLORS[i]} />)}
+                  {byProduct.map((_, i) => <Cell key={i} fill={PRODUCT_PIE_COLORS[i]} />)}
                 </Pie>
                 <Tooltip />
                 <Legend />
@@ -715,7 +738,7 @@ function AdminReports({ initialTab = 'overview' }) {
             size="small"
             loading={loading}
             dataSource={perfData}
-            scroll={{ x: 800 }}
+            scroll={{ x: 'max-content' }}
             pagination={{ pageSize: 50, showSizeChanger: true, showTotal: t => `${t} rows` }}
             summary={rows => {
               const tot = (k) => rows.reduce((s, r) => s + r[k], 0);
@@ -760,17 +783,33 @@ function AdminReports({ initialTab = 'overview' }) {
           size="small"
           loading={loading}
           dataSource={marginTableData}
-          scroll={{ x: 900 }}
+          scroll={{ x: 'max-content' }}
           pagination={{ defaultPageSize: 50, pageSizeOptions: [10, 20, 50, 100], showSizeChanger: true, showTotal: t => `${t} rows` }}
-          summary={rows => {
-            const tot = k => rows.reduce((s, r) => s + r[k], 0);
+          summary={() => {
+            // Of all rows, not only of the page shown: the slab bonuses are for the whole period.
+            const tot = profitTotals(marginTableData);
             return (
-              <Table.Summary.Row style={{ fontWeight: 700, background: '#f8fafc' }}>
-                <Table.Summary.Cell index={0} colSpan={5}>Total</Table.Summary.Cell>
-                <Table.Summary.Cell index={5} align="right">{aed(tot('paid'))}</Table.Summary.Cell>
-                <Table.Summary.Cell index={6} align="right">{aed(tot('received'))}</Table.Summary.Cell>
-                <Table.Summary.Cell index={7} align="right">{aed(tot('profit'))}</Table.Summary.Cell>
-              </Table.Summary.Row>
+              <>
+                <Table.Summary.Row style={{ fontWeight: 700, background: '#f8fafc' }}>
+                  <Table.Summary.Cell index={0} colSpan={5}>Total</Table.Summary.Cell>
+                  <Table.Summary.Cell index={5} align="right">{aed(tot.paid)}</Table.Summary.Cell>
+                  <Table.Summary.Cell index={6} align="right">{aed(tot.share)}</Table.Summary.Cell>
+                  <Table.Summary.Cell index={7} align="right">{aed(tot.received)}</Table.Summary.Cell>
+                  <Table.Summary.Cell index={8} align="right">{aed(tot.profit)}</Table.Summary.Cell>
+                </Table.Summary.Row>
+                {slabInTable > 0 && (
+                  <>
+                    <Table.Summary.Row style={{ background: '#f8fafc' }}>
+                      <Table.Summary.Cell index={0} colSpan={8}>Slab bonuses paid ({slabTotals.count})</Table.Summary.Cell>
+                      <Table.Summary.Cell index={8} align="right">- {aed(slabInTable)}</Table.Summary.Cell>
+                    </Table.Summary.Row>
+                    <Table.Summary.Row style={{ fontWeight: 700, background: '#f8fafc' }}>
+                      <Table.Summary.Cell index={0} colSpan={8}>Profit after slab bonuses</Table.Summary.Cell>
+                      <Table.Summary.Cell index={8} align="right">{aed(lessBonuses(tot.profit, slabInTable))}</Table.Summary.Cell>
+                    </Table.Summary.Row>
+                  </>
+                )}
+              </>
             );
           }}
           columns={[
@@ -784,10 +823,11 @@ function AdminReports({ initialTab = 'overview' }) {
               sorter: (a, b) => new Date(a.paidDate) - new Date(b.paidDate),
             },
             { title: 'Paid', dataIndex: 'paid', align: 'right', sorter: (a, b) => a.paid - b.paid, render: v => aed(v) },
+            { title: 'Partner Share', dataIndex: 'share', align: 'right', sorter: (a, b) => a.share - b.share, render: v => aed(v) },
             { title: 'Received', dataIndex: 'received', align: 'right', sorter: (a, b) => a.received - b.received, render: v => aed(v) },
             {
               title: 'Profit', dataIndex: 'profit', align: 'right', sorter: (a, b) => a.profit - b.profit,
-              render: v => <span style={{ fontWeight: 600, color: '#22c55e' }}>{aed(v)}</span>,
+              render: v => <span style={{ fontWeight: 600, color: v < 0 ? '#ef4444' : '#22c55e' }}>{aed(v)}</span>,
             },
           ]}
         />

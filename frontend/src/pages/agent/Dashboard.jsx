@@ -9,12 +9,16 @@ import {
   CheckCircleOutlined,
   PlusOutlined,
   CopyOutlined,
+  RiseOutlined,
 } from '@ant-design/icons';
 import { useSelector } from 'react-redux';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import api from '../../api/client';
 import NoticeBanner from '../../components/NoticeBanner';
 import { aed } from '../../utils/dirham';
+import { isClawedBack } from '../../utils/leadClawback';
+import ClawedBackTag from '../../utils/clawedBackTag';
+import { PRODUCT_LABELS } from '../../utils/productTypes';
 
 const statusTag = {
   draft: { color: 'default', label: 'Draft' },
@@ -26,7 +30,16 @@ const statusTag = {
   disbursed: { color: 'purple', label: 'Disbursed' },
 };
 
-const productLabels = { credit_card: 'Credit Card', loan: 'Loan' };
+
+// Payout tag under the amount; a clawed-back reward is red "Clawed back", not "Pending".
+const payoutTag = (row) => {
+  if (isClawedBack(row) || row.commissionStatus === 'clawed_back') return { color: 'red', label: 'Clawed back' };
+  if (row.commissionStatus === 'none') return null;
+  if (row.commissionStatus === 'paid') return { color: 'green', label: 'Received' };
+  if (row.commissionStatus === 'payable') return { color: 'cyan', label: 'Payout Ready' };
+  return { color: 'gold', label: 'Pending' };
+};
+const amountStyle = (row) => (isClawedBack(row) ? { color: '#94a3b8', textDecoration: 'line-through' } : {});
 
 const PIPELINE_STAGES = [
   { key: 'submitted',    view: 'submitted',     label: 'NEW',       bg: '#e0f7fa', border: '#a5f3fc', dot: '#06b6d4', text: '#0e7490' },
@@ -118,6 +131,7 @@ const StatCard = ({ title, value, sub, icon, gradient, shadowColor, loading, lin
 function AgentDashboard() {
   const { user } = useSelector((s) => s.auth);
   const navigate = useNavigate();
+  const location = useLocation();
   const [stats, setStats] = useState(null);
   const [recent, setRecent] = useState([]);
   const [loadingRecent, setLoadingRecent] = useState(true);
@@ -129,9 +143,13 @@ function AgentDashboard() {
     api.get('/leads/mine').then((res) => setRecent(res.data.slice(0, 6))).finally(() => setLoadingRecent(false));
   }, []);
 
+  // Leads sent in and not approved yet: their reward is in "Expected Earnings", never in "Pending Payout".
+  const openCount = (stats?.submitted || 0) + (stats?.underReview || 0) + (stats?.assigned || 0);
+
   const cards = [
     { key: 'paid', title: 'Payout Earned', value: aed(stats?.paidEarnings), sub: 'Lifetime payout', icon: <DollarOutlined />, gradient: 'linear-gradient(135deg, #15803d 0%, #22c55e 100%)', shadowColor: '#15803d', link: '/agent/commissions?tab=paid' },
-    { key: 'pending', title: 'Pending Payout', value: aed(stats?.pendingEarnings), sub: `Across ${stats?.active || 0} active cases`, icon: <ClockCircleOutlined />, gradient: 'linear-gradient(135deg, #1d4ed8 0%, #60a5fa 100%)', shadowColor: '#1d4ed8', link: '/agent/commissions?tab=pending_payout' },
+    { key: 'expected', title: 'Expected Earnings', value: aed(stats?.expectedEarnings), sub: `${openCount} lead${openCount !== 1 ? 's' : ''} not approved yet`, icon: <RiseOutlined />, gradient: 'linear-gradient(135deg, #0e7490 0%, #22d3ee 100%)', shadowColor: '#0e7490', link: '/agent/leads?view=pending' },
+    { key: 'pending', title: 'Pending Payout', value: aed(stats?.pendingEarnings), sub: 'Approved, not paid yet', icon: <ClockCircleOutlined />, gradient: 'linear-gradient(135deg, #1d4ed8 0%, #60a5fa 100%)', shadowColor: '#1d4ed8', link: '/agent/commissions?tab=pending_payout' },
     { key: 'active', title: 'Active Cases', value: stats?.active ?? 0, sub: 'In pipeline', icon: <FolderOpenOutlined />, gradient: 'linear-gradient(135deg, #b45309 0%, #fbbf24 100%)', shadowColor: '#b45309', link: '/agent/leads?view=pending' },
     { key: 'closed', title: 'Closed Deals', value: stats?.disbursed ?? 0, sub: 'Successfully disbursed', icon: <CheckCircleOutlined />, gradient: 'linear-gradient(135deg, #6d28d9 0%, #a78bfa 100%)', shadowColor: '#6d28d9', link: '/agent/leads?tab=archive' },
   ];
@@ -152,28 +170,24 @@ function AgentDashboard() {
         </div>
       ),
     },
-    { title: 'Product', dataIndex: 'productType', render: (v) => productLabels[v] || v },
+    { title: 'Product', dataIndex: 'productType', render: (v) => PRODUCT_LABELS[v] || v },
     {
       title: 'Status',
       dataIndex: 'status',
-      render: (s) => <Tag color={statusTag[s]?.color}>{statusTag[s]?.label || s}</Tag>,
+      render: (s, row) => (isClawedBack(row) ? <ClawedBackTag lead={row} /> : <Tag color={statusTag[s]?.color}>{statusTag[s]?.label || s}</Tag>),
     },
     {
       title: 'Expected Earning',
       align: 'right',
-      render: (_, row) => (
-        <Space direction="vertical" size={0} style={{ alignItems: 'flex-end' }}>
-          <span style={{ fontWeight: 600 }}>{aed(row.commission)}</span>
-          {row.commissionStatus !== 'none' && (
-            <Tag
-              color={row.commissionStatus === 'paid' ? 'green' : row.commissionStatus === 'payable' ? 'cyan' : 'gold'}
-              style={{ marginInlineEnd: 0, marginTop: 2 }}
-            >
-              {row.commissionStatus === 'paid' ? 'Received' : row.commissionStatus === 'payable' ? 'Payout Ready' : 'Pending'}
-            </Tag>
-          )}
-        </Space>
-      ),
+      render: (_, row) => {
+        const pay = payoutTag(row);
+        return (
+          <Space direction="vertical" size={0} style={{ alignItems: 'flex-end' }}>
+            <span style={{ fontWeight: 600, ...amountStyle(row) }}>{aed(row.commission)}</span>
+            {pay && <Tag color={pay.color} style={{ marginInlineEnd: 0, marginTop: 2 }}>{pay.label}</Tag>}
+          </Space>
+        );
+      },
     },
   ];
 
@@ -190,7 +204,8 @@ function AgentDashboard() {
         flexDirection: isMobile ? 'column' : 'row',
         justifyContent: 'space-between',
         alignItems: isMobile ? 'flex-start' : 'center',
-        gap: isMobile ? 16 : 0,
+        flexWrap: 'wrap',
+        gap: 16,
         boxShadow: '0 8px 32px rgba(29,78,216,0.22)',
         position: 'relative',
         overflow: 'hidden',
@@ -199,7 +214,7 @@ function AgentDashboard() {
         <div style={{ position: 'absolute', right: 100, bottom: -70, width: 160, height: 160, borderRadius: '50%', background: 'rgba(255,255,255,0.04)' }} />
         <div>
           <div style={{ fontSize: isMobile ? 18 : 22, fontWeight: 800, color: '#fff', marginBottom: 4 }}>
-            Welcome back, {(user.name || user.email).split(' ')[0]} 👋
+            Welcome back, {(user.isSmallAgency && user.companyName) || (user.name || user.email).split(' ')[0]} 👋
           </div>
           <div style={{ fontSize: 13, color: 'rgba(255,255,255,0.68)' }}>
             Here's what's happening with your portfolio today.
@@ -233,7 +248,7 @@ function AgentDashboard() {
       {/* Stat Cards */}
       <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
         {cards.map((c) => (
-          <Col xs={24} sm={12} lg={6} key={c.key}>
+          <Col xs={24} sm={{ flex: '1 1 40%' }} lg={{ flex: '1 1 30%' }} xxl={{ flex: '1 1 0' }} key={c.key}>
             <StatCard {...c} loading={!stats} />
           </Col>
         ))}
@@ -251,22 +266,19 @@ function AgentDashboard() {
             {isMobile ? (
               loadingRecent ? <Skeleton active paragraph={{ rows: 4 }} style={{ padding: '12px 16px' }} /> : (
                 recent.map((row) => (
-                  <div key={row._id} onClick={() => navigate(`/agent/leads/${row._id}`)} style={{ cursor: 'pointer', padding: '12px 16px', borderBottom: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                  <div key={row._id} onClick={() => navigate(`/agent/leads/${row._id}`, { state: { from: location.pathname + location.search } })} style={{ cursor: 'pointer', padding: '12px 16px', borderBottom: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontWeight: 600, fontSize: 14, color: '#0f172a', marginBottom: 2 }}>{row.customerName}</div>
-                      <div style={{ fontSize: 12, color: '#94a3b8', marginBottom: 4 }}>{row.bank?.name} · {productLabels[row.productType] || row.productType}</div>
+                      <div style={{ fontSize: 12, color: '#94a3b8', marginBottom: 4 }}>{row.bank?.name} · {PRODUCT_LABELS[row.productType] || row.productType}</div>
                       <Typography.Text type="secondary" style={{ fontFamily: 'monospace', fontSize: 11 }}>{row.leadNumber}</Typography.Text>
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4, flexShrink: 0 }}>
-                      <Tag color={statusTag[row.status]?.color} style={{ marginInlineEnd: 0 }}>{statusTag[row.status]?.label || row.status}</Tag>
-                      <span style={{ fontSize: 13, fontWeight: 600, color: '#0f172a' }}>{aed(row.commission)}</span>
-                      {row.commissionStatus !== 'none' && (
-                        <Tag
-                          color={row.commissionStatus === 'paid' ? 'green' : row.commissionStatus === 'payable' ? 'cyan' : 'gold'}
-                          style={{ marginInlineEnd: 0, fontSize: 11 }}
-                        >
-                          {row.commissionStatus === 'paid' ? 'Received' : row.commissionStatus === 'payable' ? 'Payout Ready' : 'Pending'}
-                        </Tag>
+                      {isClawedBack(row)
+                        ? <ClawedBackTag lead={row} />
+                        : <Tag color={statusTag[row.status]?.color} style={{ marginInlineEnd: 0 }}>{statusTag[row.status]?.label || row.status}</Tag>}
+                      <span style={{ fontSize: 13, fontWeight: 600, color: '#0f172a', ...amountStyle(row) }}>{aed(row.commission)}</span>
+                      {payoutTag(row) && (
+                        <Tag color={payoutTag(row).color} style={{ marginInlineEnd: 0, fontSize: 11 }}>{payoutTag(row).label}</Tag>
                       )}
                     </div>
                   </div>
@@ -280,7 +292,7 @@ function AgentDashboard() {
                 dataSource={recent}
                 columns={columns}
                 pagination={false}
-                onRow={(row) => ({ onClick: () => navigate(`/agent/leads/${row._id}`), style: { cursor: 'pointer' } })}
+                onRow={(row) => ({ onClick: () => navigate(`/agent/leads/${row._id}`, { state: { from: location.pathname + location.search } }), style: { cursor: 'pointer' } })}
               />
             )}
           </Card>

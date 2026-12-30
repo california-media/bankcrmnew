@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
-import { Card, Row, Col, Tag, Table, Typography, Button, Skeleton, Divider, Modal, Form, Input, Popconfirm, message } from 'antd';
+import { useParams, Link, useNavigate, useLocation, useSearchParams } from 'react-router-dom';
+import { useSelector } from 'react-redux';
+import { Card, Row, Col, Tag, Table, Typography, Button, Skeleton, Divider, Modal, Form, Input, Popconfirm, Tabs, message } from 'antd';
 import {
   ArrowLeftOutlined, BankOutlined, UserOutlined, LockOutlined,
   CheckCircleOutlined, DollarOutlined, AuditOutlined, ClockCircleOutlined, EditOutlined,
@@ -8,7 +9,12 @@ import {
 } from '@ant-design/icons';
 import api from '../../api/client';
 import { aed } from '../../utils/dirham';
-import { UPLOADS_BASE } from '../../utils/uploads';
+import { PrivateFileLink } from '../../components/PrivateFile';
+import { ACCOUNT_STATUS_LABELS, accountStatus } from '../../utils/accountStatus';
+import { canChangeRates, canSeeRates, partnerName } from '../../utils/smallAgencyRates';
+import RatesTab from './smallAgency/RatesTab';
+import SlabEditor from './smallAgency/SlabEditor';
+import HistoryTab from './smallAgency/HistoryTab';
 
 const VERIFY_TAG = {
   none:     <Tag>No documents</Tag>,
@@ -21,34 +27,46 @@ const DocLink = ({ label, file }) => (
   <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 10, padding: '12px 14px' }}>
     <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.8, color: '#94a3b8', marginBottom: 4 }}>{label}</div>
     {file ? (
-      <a href={`${UPLOADS_BASE}/bank-docs/${file}`} target="_blank" rel="noreferrer" style={{ fontSize: 13, fontWeight: 600 }}>
+      <PrivateFileLink folder="bank-docs" name={file} style={{ fontSize: 13, fontWeight: 600 }}>
         {/\.pdf$/i.test(file) ? <FilePdfOutlined /> : <FileImageOutlined />} View document
-      </a>
+      </PrivateFileLink>
     ) : <span style={{ fontSize: 13, color: '#94a3b8' }}>Not uploaded</span>}
   </div>
 );
 
 
 const InfoRow = ({ label, value }) => (
-  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '9px 0', borderBottom: '1px solid #f1f5f9' }}>
-    <span style={{ fontSize: 12, color: '#64748b' }}>{label}</span>
-    <span style={{ fontSize: 13, fontWeight: 600, color: '#0f172a' }}>{value || '—'}</span>
+  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: '9px 0', borderBottom: '1px solid #f1f5f9' }}>
+    <span style={{ fontSize: 12, color: '#64748b', flexShrink: 0 }}>{label}</span>
+    <span style={{ fontSize: 13, fontWeight: 600, color: '#0f172a', minWidth: 0, textAlign: 'right', overflowWrap: 'anywhere' }}>{value || '—'}</span>
   </div>
 );
 
 const BankField = ({ label, value }) => (
   <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 10, padding: '12px 14px' }}>
     <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.8, color: '#94a3b8', marginBottom: 4 }}>{label}</div>
-    <div style={{ fontSize: 14, fontWeight: 600, color: value ? '#0f172a' : '#94a3b8' }}>{value || 'Not provided'}</div>
+    <div style={{ fontSize: 14, fontWeight: 600, color: value ? '#0f172a' : '#94a3b8', overflowWrap: 'anywhere' }}>{value || 'Not provided'}</div>
   </div>
 );
 
+// Extra tabs of a small agency, for the super admin and the finance admin.
+const SMALL_AGENCY_TABS = [
+  { key: 'profile', label: 'Profile' },
+  { key: 'rates', label: 'Rates' },
+  { key: 'slabs', label: 'Slabs' },
+  { key: 'history', label: 'History' },
+];
+
 const STATUS_COLORS = { draft: 'default', submitted: 'blue', under_review: 'gold', assigned: 'cyan', approved: 'green', rejected: 'red', disbursed: 'purple' };
+const PRODUCT_TYPES = { credit_card: 'Credit Card', loan: 'Loan', account: 'Account' };
 const STATUS_LABELS = { draft: 'Draft', submitted: 'New Lead', under_review: 'Under Review', assigned: 'Assigned', approved: 'Approved', rejected: 'Rejected', disbursed: 'Disbursed' };
 
 export default function AgentDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
+  const { user } = useSelector((s) => s.auth);
+  const [searchParams, setSearchParams] = useSearchParams();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [editModal, setEditModal] = useState(false);
@@ -76,6 +94,16 @@ export default function AgentDetail() {
   const { agent, stats, leads, subAgents = [] } = data;
   const bd = agent.bankDetails || {};
   const hasBankDetails = !!(bd.iban || bd.accountNumber);
+  const isSmallAgency = !!agent.isSmallAgency;
+  const hasTabs = isSmallAgency && canSeeRates(user);
+  const wantedTab = searchParams.get('tab');
+  const tab = hasTabs && SMALL_AGENCY_TABS.some((t) => t.key === wantedTab) ? wantedTab : 'profile';
+  // In the URL, so Back from a lead or an agent lands on the same tab. `state` keeps this page's own Back.
+  const setTab = (key) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', key);
+    setSearchParams(next, { replace: true, state: location.state });
+  };
 
   const openEdit = () => {
     form.setFieldsValue({
@@ -93,7 +121,8 @@ export default function AgentDetail() {
       const values = await form.validateFields();
       setSaving(true);
       const res = await api.patch(`/admin/agents/${id}`, { bankDetails: values });
-      setData((prev) => ({ ...prev, agent: res.data.user }));
+      // Only the bank details: the answer leaves out other fields shown here.
+      setData((prev) => ({ ...prev, agent: { ...prev.agent, bankDetails: res.data.user.bankDetails } }));
       setEditModal(false);
       message.success('Bank details updated');
     } catch (err) {
@@ -128,27 +157,55 @@ export default function AgentDetail() {
     { title: 'Lead ID', dataIndex: 'leadNumber', render: (v) => <Typography.Text type="secondary" style={{ fontFamily: 'monospace', fontSize: 11 }}>{v || '—'}</Typography.Text> },
     { title: 'Client', dataIndex: 'customerName', render: (v) => <span style={{ fontWeight: 600 }}>{v}</span> },
     { title: 'Bank', render: (_, r) => r.bank?.name || '—' },
-    { title: 'Type', dataIndex: 'productType', render: (v) => v === 'credit_card' ? 'Credit Card' : 'Loan' },
+    { title: 'Type', dataIndex: 'productType', render: (v) => PRODUCT_TYPES[v] || '—' },
     { title: 'Status', dataIndex: 'status', render: (s) => <Tag color={STATUS_COLORS[s]}>{STATUS_LABELS[s] || s}</Tag> },
     { title: 'Commission', align: 'right', render: (_, r) => <span style={{ fontWeight: 600, color: '#7C3AED' }}>{aed(r.commission)}</span> },
     { title: 'Date', dataIndex: 'createdAt', render: (d) => new Date(d).toLocaleDateString() },
   ];
 
-  return (
-    <div style={{ maxWidth: 960, margin: '0 auto' }}>
-      {/* Header */}
+  const header = (
+    <>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20 }}>
-        <Link to="/admin/agents"><Button icon={<ArrowLeftOutlined />} size="small">Back</Button></Link>
-        <div>
-          <div style={{ fontSize: 20, fontWeight: 800, color: '#0f172a' }}>{agent.name || agent.email}</div>
-          <div style={{ fontSize: 12, color: '#94a3b8' }}>Agent profile & bank details</div>
+        <Link to={location.state?.from || (isSmallAgency ? '/admin/small-agencies' : '/admin/agents')}><Button icon={<ArrowLeftOutlined />} size="small">Back</Button></Link>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 20, fontWeight: 800, color: '#0f172a', overflowWrap: 'anywhere' }}>
+            {partnerName(agent)}
+            {isSmallAgency && <Tag color="purple" style={{ marginLeft: 10, verticalAlign: 'middle', fontWeight: 500 }}>Small Agency</Tag>}
+          </div>
+          <div style={{ fontSize: 12, color: '#94a3b8' }}>{isSmallAgency ? agent.name || agent.email : 'Agent profile & bank details'}</div>
         </div>
       </div>
 
+      {hasTabs && <Tabs activeKey={tab} onChange={setTab} items={SMALL_AGENCY_TABS} />}
+    </>
+  );
+
+  if (tab !== 'profile') {
+    return (
+      <div style={{ maxWidth: 960, margin: '0 auto' }}>
+        {header}
+        {tab === 'rates' && (
+          <RatesTab
+            key={id}
+            agency={agent}
+            canEdit={canChangeRates(user)}
+            onPermissionChange={(canSetAgentRates) => setData((prev) => ({ ...prev, agent: { ...prev.agent, canSetAgentRates } }))}
+          />
+        )}
+        {tab === 'slabs' && <SlabEditor key={id} agencyId={agent._id} canEdit={canChangeRates(user)} />}
+        {tab === 'history' && <HistoryTab key={id} agencyId={agent._id} />}
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ maxWidth: 960, margin: '0 auto' }}>
+      {header}
+
       {/* Stat Cards */}
       <Row gutter={[12, 12]} style={{ marginBottom: 20 }}>
-        {statCards.map((s) => (
-          <Col xs={12} sm={6} key={s.label}>
+        {statCards.map((s, i) => (
+          <Col xs={i === statCards.length - 1 ? 24 : 12} sm={8} key={s.label}>
             <Card style={{ borderRadius: 14, border: 'none', background: s.bg, boxShadow: '0 1px 4px rgba(0,0,0,0.06)' }} styles={{ body: { padding: '16px 18px' } }}>
               <div style={{ fontSize: 20, color: s.color, marginBottom: 6 }}>{s.icon}</div>
               <div style={{ fontSize: 22, fontWeight: 800, color: s.color, lineHeight: 1 }}>{s.value}</div>
@@ -171,14 +228,15 @@ export default function AgentDetail() {
               </div>
             }
             extra={
-              agent.isActive
-                ? <Tag color="green">Active</Tag>
-                : <Tag color="default">Inactive</Tag>
+              <Tag color={agent.isActive ? 'green' : 'default'}>{ACCOUNT_STATUS_LABELS[accountStatus(agent)]}</Tag>
             }
           >
+            {isSmallAgency && <InfoRow label="Company" value={agent.companyName} />}
+            {isSmallAgency && <InfoRow label="Trade Licence" value={agent.tradeLicense} />}
             <InfoRow label="Full Name" value={agent.name} />
             <InfoRow label="Email" value={agent.email} />
             <InfoRow label="Phone" value={agent.phone} />
+            <InfoRow label="Emirates ID" value={agent.emiratesId} />
             <InfoRow label="Referral Code" value={
               agent.referralCode
                 ? <span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#1d4ed8', letterSpacing: 1 }}>{agent.referralCode}</span>
@@ -190,10 +248,10 @@ export default function AgentDetail() {
               <InfoRow label="Referred By" value={agent.referredBy.name || agent.referredBy.email} />
             )}
             {agent.isSuperAgent && (
-              <InfoRow label="Super Agent Code" value={<span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#7c3aed', letterSpacing: 1 }}>{agent.superAgentCode}</span>} />
+              <InfoRow label={isSmallAgency ? 'Join code' : 'Super Agent Code'} value={<span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#7c3aed', letterSpacing: 1 }}>{agent.superAgentCode}</span>} />
             )}
             {agent.superAgent && (
-              <InfoRow label="Super Agent" value={`${agent.superAgent.name || agent.superAgent.email} (${agent.superAgent.superAgentCode})`} />
+              <InfoRow label={agent.superAgent.isSmallAgency ? 'Small Agency' : 'Super Agent'} value={`${partnerName(agent.superAgent)} (${agent.superAgent.superAgentCode})`} />
             )}
           </Card>
         </Col>
@@ -221,11 +279,11 @@ export default function AgentDetail() {
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <Row gutter={10}>
+                <Row gutter={[10, 10]}>
                   <Col xs={24} sm={12}><BankField label="Account Holder Name" value={bd.accountHolderName} /></Col>
                   <Col xs={24} sm={12}><BankField label="Bank Name" value={bd.bankName} /></Col>
                 </Row>
-                <Row gutter={10}>
+                <Row gutter={[10, 10]}>
                   <Col xs={24} sm={12}><BankField label="Account Number" value={bd.accountNumber} /></Col>
                   <Col xs={24} sm={12}><BankField label="IBAN" value={bd.iban} /></Col>
                 </Row>
@@ -239,7 +297,7 @@ export default function AgentDetail() {
               {VERIFY_TAG[bd.verificationStatus || 'none']}
               {bd.confirmedCorrect && <Tag color="blue">Agent confirmed details are correct</Tag>}
             </div>
-            <Row gutter={10}>
+            <Row gutter={[10, 10]}>
               <Col xs={24} sm={12}><DocLink label="Cheque Copy" file={bd.chequeCopy} /></Col>
               <Col xs={24} sm={12}><DocLink label="Bank Letter" file={bd.bankLetter} /></Col>
             </Row>
@@ -257,7 +315,7 @@ export default function AgentDetail() {
               </div>
             )}
             {(bd.chequeCopy || bd.bankLetter) && bd.verificationStatus !== 'approved' && (
-              <div style={{ marginTop: 12, display: 'flex', gap: 8 }}>
+              <div style={{ marginTop: 12, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <Popconfirm title="Approve these documents?" onConfirm={() => verify('approve')} okText="Approve">
                   <Button type="primary" icon={<CheckCircleOutlined />} loading={verifying}>Approve</Button>
                 </Popconfirm>
@@ -293,24 +351,24 @@ export default function AgentDetail() {
       >
         <Form form={form} layout="vertical" style={{ marginTop: 8 }}>
           <Row gutter={12}>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="accountHolderName" label="Account Holder Name">
                 <Input placeholder="Full name" />
               </Form.Item>
             </Col>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="bankName" label="Bank Name">
                 <Input placeholder="Bank name" />
               </Form.Item>
             </Col>
           </Row>
           <Row gutter={12}>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="accountNumber" label="Account Number">
                 <Input placeholder="Account number" />
               </Form.Item>
             </Col>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="iban" label="IBAN">
                 <Input placeholder="IBAN" />
               </Form.Item>
@@ -326,12 +384,13 @@ export default function AgentDetail() {
         <Card
           style={{ borderRadius: 16, border: '1px solid #e2e8f0', marginTop: 16 }}
           styles={{ header: { borderBottom: '1px solid #f1f5f9' } }}
-          title={<span style={{ fontWeight: 700 }}>Sub-Agents ({subAgents.length})</span>}
+          title={<span style={{ fontWeight: 700 }}>{isSmallAgency ? 'Agents' : 'Sub-Agents'} ({subAgents.length})</span>}
         >
           <Table
             size="small" rowKey="_id" dataSource={subAgents} pagination={false}
-            locale={{ emptyText: 'No sub-agents' }}
-            onRow={(row) => ({ onClick: () => navigate(`/admin/agents/${row._id}`), style: { cursor: 'pointer' } })}
+            locale={{ emptyText: isSmallAgency ? 'No agents yet' : 'No sub-agents' }}
+            scroll={{ x: 'max-content' }}
+            onRow={(row) => ({ onClick: () => navigate(`/admin/agents/${row._id}`, { state: { from: location.pathname + location.search } }), style: { cursor: 'pointer' } })}
             columns={[
               { title: 'Name', dataIndex: 'name' },
               { title: 'Email', dataIndex: 'email' },
@@ -355,7 +414,7 @@ export default function AgentDetail() {
           dataSource={leads}
           columns={columns}
           pagination={{ pageSize: 10, size: 'small' }}
-          onRow={(row) => ({ onClick: () => navigate(`/admin/leads/${row._id}`), style: { cursor: 'pointer' } })}
+          onRow={(row) => ({ onClick: () => navigate(`/admin/leads/${row._id}`, { state: { from: location.pathname + location.search } }), style: { cursor: 'pointer' } })}
           locale={{ emptyText: 'No leads yet' }}
           scroll={{ x: 'max-content' }}
         />

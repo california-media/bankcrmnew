@@ -1,0 +1,17 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.mysilah.ae",
+      "sha256_cert_fingerprints": [
+        "51:F7:98:33:F0:A1:2B:33:2F:F1:D5:19:78:98:8B:B3:5E:E7:9E:94:18:78:5D:18:CE:6E:18:4B:8F:9F:AF:C4",
+        "2E:66:F8:DA:D5:1C:56:1A:10:0A:99:32:00:4A:DB:B8:78:32:12:95:51:95:35:CD:5A:7C:EA:C4:6B:04:F7:A1",
+        "5B:E0:F6:5E:02:B1:04:1F:BC:09:2D:20:28:A0:C5:D8:B5:BC:6C:1E:64:42:34:33:A3:A7:BF:6B:F1:76:6F:A3",
+        "31:8B:67:53:5A:FE:81:26:89:7A:82:B6:E5:C7:1F:87:6A:D5:94:5F:20:EE:57:89:28:B0:AA:2E:BA:09:70:D2"
+      ]
+    }
+  }
+]

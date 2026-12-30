@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Button, Table, Modal, Form, Input, Tag, Typography, message, Alert, Tooltip, Popconfirm, Space, Tabs, Badge, Descriptions, Switch, Select } from 'antd';
-import { PlusOutlined, MailOutlined, CopyOutlined, EditOutlined, DeleteOutlined, CheckCircleOutlined, StopOutlined, ClockCircleOutlined, CloseCircleOutlined, LockOutlined } from '@ant-design/icons';
+import { PlusOutlined, MailOutlined, CopyOutlined, EditOutlined, DeleteOutlined, CheckCircleOutlined, StopOutlined, ClockCircleOutlined, CloseCircleOutlined, LockOutlined, SearchOutlined } from '@ant-design/icons';
 import api from '../../api/client';
+import { matchesSearch } from '../../utils/search';
 
 function Agencies() {
   const [agencies, setAgencies] = useState([]);
@@ -18,6 +19,8 @@ function Agencies() {
   const [editForm] = Form.useForm();
   const [pwForm] = Form.useForm();
   const [tab, setTab] = useState('all');
+  const [search, setSearch] = useState('');
+  const [idFilter, setIdFilter] = useState('all'); // all | yes | no — has an Emirates ID saved
 
   const load = async () => {
     setLoading(true);
@@ -203,8 +206,9 @@ function Agencies() {
   );
 
   const columns = [
-    { title: 'Name', dataIndex: 'name', render: (v) => v || <Typography.Text type="secondary">—</Typography.Text> },
+    { title: 'Name', dataIndex: 'name', render: (v, row) => <span onClick={() => openEdit(row)} style={{ cursor: 'pointer' }}>{v || <Typography.Text type="secondary">—</Typography.Text>}</span> },
     { title: 'Email', dataIndex: 'email' },
+    { title: 'Emirates ID', dataIndex: 'emiratesId', render: (v) => v || '—' },
     {
       title: 'Status',
       dataIndex: 'isActive',
@@ -286,13 +290,38 @@ function Agencies() {
     },
   ];
 
+  const idMatches = (a) => idFilter === 'all' || (idFilter === 'yes') === !!a.emiratesId;
+  const filteredAgencies = agencies.filter((a) => idMatches(a) && matchesSearch(search, a.name, a.email, a.companyName, a.phone));
+  const filteredPending = pending.filter((a) => idMatches(a) && matchesSearch(search, a.companyName, a.name, a.email, a.phone, a.tradeLicense, a.location, a.emiratesId));
+
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
         <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, color: '#0f172a' }}>Agencies</h2>
         <div style={{ display: 'flex', gap: 8 }}>
           <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>Invite Agency</Button>
         </div>
+      </div>
+
+      <div className="leads-filter-bar" style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+        <Input
+          allowClear
+          placeholder="Search name, email, phone..."
+          prefix={<SearchOutlined />}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          style={{ width: 280, maxWidth: '100%', flexShrink: 1, borderRadius: 6 }}
+        />
+        <Select
+          value={idFilter}
+          onChange={setIdFilter}
+          style={{ width: 190, maxWidth: '100%' }}
+          options={[
+            { value: 'all', label: 'All' },
+            { value: 'yes', label: 'Has Emirates ID' },
+            { value: 'no', label: 'No Emirates ID' },
+          ]}
+        />
       </div>
 
       <Tabs
@@ -304,7 +333,7 @@ function Agencies() {
             label: <span>All Agencies ({agencies.length})</span>,
             children: (
               <div style={{ border: '1px solid #e2e8f0', borderRadius: 10, overflow: 'hidden' }}>
-                <Table size="small" rowKey="_id" loading={loading} dataSource={agencies} columns={columns} scroll={{ x: 860 }} />
+                <Table size="small" rowKey="_id" loading={loading} dataSource={filteredAgencies} columns={columns} scroll={{ x: 860 }} />
               </div>
             ),
           },
@@ -329,7 +358,7 @@ function Agencies() {
                     size="small"
                     rowKey="_id"
                     loading={pendingLoading}
-                    dataSource={pending}
+                    dataSource={filteredPending}
                     columns={pendingColumns}
                     scroll={{ x: 860 }}
                     locale={{ emptyText: 'No pending registrations' }}

@@ -71,7 +71,7 @@ function AgencyLedger() {
         Per agency: what they still owe us for disbursed leads (Receivable), and what we still owe their agents (Payable).
       </Typography.Text>
 
-      <Row gutter={16} style={{ marginBottom: 20 }}>
+      <Row gutter={[16, 16]} style={{ marginBottom: 20 }}>
         <Col xs={24} sm={8}>
           <Card size="small" style={{ borderRadius: 12 }}>
             <Statistic title="Total Receivable" value={totals.receivable} formatter={(v) => aed(v)} valueStyle={{ color: '#d97706', fontWeight: 700 }} />
@@ -99,7 +99,7 @@ function AgencyLedger() {
       />
 
       <div style={{ border: '1px solid #e2e8f0', borderRadius: 10, overflow: 'hidden' }}>
-        <Table size="small" rowKey="key" loading={loading} dataSource={rows} columns={columns} locale={{ emptyText: 'No agency balances' }} />
+        <Table size="small" rowKey="key" loading={loading} dataSource={rows} columns={columns} locale={{ emptyText: 'No agency balances' }} scroll={{ x: 'max-content' }} />
       </div>
     </>
   );

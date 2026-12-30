@@ -42,6 +42,7 @@ function EngagementStatusCell({ leadId, value, onChange }) {
 
   return (
     <Select
+      showSearch optionFilterProp="label"
       size="small"
       style={{ width: 170 }}
       value={current}

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import {
   Row, Col, Avatar, Tag, Form, Input, Button,
-  Space, Divider, message, Tooltip, Modal, Alert, Dropdown, Upload, Checkbox,
+  Space, Divider, message, Tooltip, Modal, Alert, Dropdown, Upload, Checkbox, Select,
 } from 'antd';
 import {
   UserOutlined, MailOutlined, PhoneOutlined, CalendarOutlined,
@@ -14,6 +14,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { updateProfile, logout } from '../store/slices/authSlice';
 import api from '../api/client';
+import { PrivateFileLink } from '../components/PrivateFile';
 
 const UPLOADS_BASE = import.meta.env.VITE_UPLOADS_BASE || (import.meta.env.VITE_API_URL || 'http://localhost:5000/api').replace(/\/api$/, '/uploads');
 
@@ -52,34 +53,56 @@ const InfoRow = ({ icon, label, value }) => (
   </div>
 );
 
-// Agent with no super agent (and not under an agency) can join one by code —
-// one-time, so the agent sees the super agent's name and confirms first.
+// The partner an agent works under: a small agency is known by its company.
+const isSmallPartner = (p) => p.isSmallAgency || p.partnerType === 'small_agency';
+const partnerName = (p) => (isSmallPartner(p) && p.companyName) || p.name;
+
+// What joining means. A small agency has its own amounts and knows its agents' reward, so it
+// must not promise what a super agent can.
+function JoinMessage({ partner, name }) {
+  if (isSmallPartner(partner)) {
+    return (
+      <div style={{ fontSize: 13, lineHeight: 1.6 }}>
+        <p style={{ margin: '0 0 8px' }}>
+          You will work as an agent of <strong>{name}</strong>. It has its own amounts, so your reward per lead can be different.
+        </p>
+        <p style={{ margin: '0 0 8px' }}>They will see the leads you submit from now on, but not the customer's phone or email.</p>
+        <p style={{ margin: 0, color: '#b45309' }}>This is permanent. You can't switch to another partner or leave later.</p>
+      </div>
+    );
+  }
+  return (
+    <div style={{ fontSize: 13, lineHeight: 1.6 }}>
+      <p style={{ margin: '0 0 8px' }}>
+        <strong>{name}</strong> will be your super agent for every lead you submit from now on. Your own commission does not change.
+      </p>
+      <p style={{ margin: '0 0 8px' }}>They will see those leads, but not the customer's phone, email or your commission.</p>
+      <p style={{ margin: 0, color: '#b45309' }}>This is permanent — you can't switch to another super agent or leave later.</p>
+    </div>
+  );
+}
+
+// Agent with no super agent or small agency (and not under an agency) can join one by code —
+// one-time, so the agent sees its name and what changes, and confirms first.
 function JoinSuperAgent({ onJoined }) {
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
 
   const join = async () => {
     const clean = code.trim().toUpperCase();
-    if (!clean) { message.error('Enter a super agent code'); return; }
+    if (!clean) { message.error('Enter a code'); return; }
     setBusy(true);
     try {
       const { data: sa } = await api.get('/super-agent/lookup', { params: { code: clean } });
+      const name = partnerName(sa);
       Modal.confirm({
-        title: `Join ${sa.name}?`,
-        content: (
-          <div style={{ fontSize: 13, lineHeight: 1.6 }}>
-            <p style={{ margin: '0 0 8px' }}>
-              <strong>{sa.name}</strong> will be your super agent for every lead you submit from now on. Your own commission does not change.
-            </p>
-            <p style={{ margin: '0 0 8px' }}>They will see those leads, but not the customer's phone, email or your commission.</p>
-            <p style={{ margin: 0, color: '#b45309' }}>This is permanent — you can't switch to another super agent or leave later.</p>
-          </div>
-        ),
+        title: `Join ${name}?`,
+        content: <JoinMessage partner={sa} name={name} />,
         okText: 'Join',
         onOk: async () => {
           try {
-            const { data } = await api.post('/super-agent/join', { code: clean });
-            message.success(`You have joined ${data.superAgent.name}`);
+            const { data } = await api.post('/super-agent/join', { code: clean, partnerType: sa.partnerType });
+            message.success(`You have joined ${name}`);
             onJoined(data.superAgent);
           } catch (err) {
             message.error(err.response?.data?.message || 'Failed to join');
@@ -87,7 +110,7 @@ function JoinSuperAgent({ onJoined }) {
         },
       });
     } catch (err) {
-      message.error(err.response?.data?.message || 'Invalid or inactive super agent code');
+      message.error(err.response?.data?.message || 'Invalid or inactive code');
     } finally {
       setBusy(false);
     }
@@ -96,15 +119,15 @@ function JoinSuperAgent({ onJoined }) {
   return (
     <div style={{ padding: '12px 20px', borderTop: '1px solid #f1f5f9' }}>
       <div style={{ fontSize: 11, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 4 }}>
-        Join a Super Agent
+        Join a Super Agent or Small Agency
       </div>
-      <div style={{ fontSize: 12, color: '#64748b', marginBottom: 8 }}>Have a super agent's code? Enter it to join them.</div>
+      <div style={{ fontSize: 12, color: '#64748b', marginBottom: 8 }}>Have a code from a super agent or small agency? Enter it to join them.</div>
       <Space.Compact style={{ width: '100%' }}>
         <Input
           value={code}
           onChange={(e) => setCode(e.target.value.toUpperCase())}
           onPressEnter={join}
-          placeholder="Super Agent Code (e.g. SA1A2B3C)"
+          placeholder="Code (e.g. SA1A2B3C)"
           maxLength={20}
           style={{ fontFamily: 'monospace' }}
         />
@@ -120,6 +143,7 @@ export default function Profile() {
   const { user: authUser } = useSelector((s) => s.auth);
 
   const [profile, setProfile]         = useState(null);
+  const [coinBalance, setCoinBalance] = useState(null);
   const [loading, setLoading]         = useState(true);
   const [editing, setEditing]         = useState(false);
   const [editingBank, setEditingBank] = useState(false);
@@ -129,6 +153,9 @@ export default function Profile() {
   const [letterFile, setLetterFile]   = useState(null);
   const [copied, setCopied]           = useState(false);
   const [copiedLink, setCopiedLink]   = useState(false);
+  // Optional bank for the customer referral link: ?bank=<code> shows the customer only that bank.
+  const [linkBank, setLinkBank]       = useState(null);
+  const [linkBanks, setLinkBanks]     = useState([]);
   const [deleteModal, setDeleteModal] = useState(false);
   const [deleting, setDeleting]       = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
@@ -143,11 +170,30 @@ export default function Profile() {
     try {
       const { data } = await api.get('/auth/profile');
       setProfile(data.user);
+      // Coins are an agent feature (super agents are agents too); the balance comes from the coins API.
+      if (data.user?.role === 'agent') {
+        api.get('/coins/me').then(({ data: c }) => setCoinBalance(c.balance ?? 0)).catch(() => {});
+        loadLinkBanks();
+      }
     } catch {
       message.error('Failed to load profile');
     } finally {
       setLoading(false);
     }
+  };
+
+  // Banks offered in the referral link dropdown: the same banks the normal referral form
+  // lists in its Bank field, i.e. banks with a card or loan switched on for referrals.
+  // Account products are left out: they have no referral switch, so they added every bank.
+  const loadLinkBanks = () => {
+    Promise.all(['card-products', 'loan-products'].map((path) =>
+      api.get(`/public/${path}`, { params: { referralOnly: 1 } }).then(({ data }) => data).catch(() => [])))
+      .then((lists) => {
+        const seen = new Map();
+        // Link value = the bank's short code (?bank=ENBD); the long id only if a bank has no code yet.
+        lists.flat().forEach((p) => { if (p.bank?._id && p.bank.isActive !== false) seen.set(p.bank.code || p.bank._id, p.bank.name); });
+        setLinkBanks([...seen].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label)));
+      });
   };
 
   useEffect(() => { load(); }, []);
@@ -264,8 +310,11 @@ export default function Profile() {
     navigator.clipboard.writeText(profile.referralCode || '');
     setCopied(true); setTimeout(() => setCopied(false), 2000);
   };
+  const referralLink = profile?.referralCode
+    ? `${window.location.origin}/ref/${profile.referralCode}${linkBank ? `?bank=${linkBank}` : ''}`
+    : '';
   const copyLink = () => {
-    navigator.clipboard.writeText(`${window.location.origin}/ref/${profile.referralCode}`);
+    navigator.clipboard.writeText(referralLink);
     setCopiedLink(true); setTimeout(() => setCopiedLink(false), 2000);
   };
 
@@ -273,7 +322,8 @@ export default function Profile() {
     return <div style={{ maxWidth: 860, margin: '0 auto', height: 300, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#94a3b8' }}>Loading…</div>;
   }
 
-  const initials = (profile.name || profile.email || '?').split(' ').map((w) => w[0]).slice(0, 2).join('').toUpperCase();
+  const displayName = (profile.isSmallAgency && profile.companyName) || profile.name;
+  const initials = (displayName || profile.email || '?').split(' ').map((w) => w[0]).slice(0, 2).join('').toUpperCase();
   const role = profile.role;
   const bd = profile.bankDetails || {};
   const hasBankDetails = bd.accountHolderName || bd.bankName || bd.accountNumber || bd.iban || bd.chequeCopy || bd.bankLetter;
@@ -291,6 +341,7 @@ export default function Profile() {
         marginBottom: 20,
         boxShadow: '0 2px 12px rgba(124,58,237,0.07)',
         display: 'flex',
+        flexWrap: 'wrap',
         alignItems: 'center',
         gap: 20,
       }}>
@@ -348,18 +399,18 @@ export default function Profile() {
             </>
           )}
         </div>
-        <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ flex: '1 1 220px', minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6, flexWrap: 'wrap' }}>
-            <span style={{ fontWeight: 700, fontSize: 20, color: '#0f172a' }}>{profile.name || '—'}</span>
+            <span style={{ fontWeight: 700, fontSize: 20, color: '#0f172a' }}>{displayName || '—'}</span>
             <span style={{ fontSize: 11, fontWeight: 700, color: ROLE_TEXT[role], background: ROLE_LIGHT[role], borderRadius: 999, padding: '3px 10px', border: `1px solid ${ROLE_TEXT[role]}22` }}>
-              {ROLE_LABELS[role]}
+              {profile.isSmallAgency ? 'Small Agency' : ROLE_LABELS[role]}
             </span>
             <span style={{ fontSize: 11, fontWeight: 700, color: profile.isActive ? '#15803d' : '#64748b', background: profile.isActive ? '#f0fdf4' : '#f1f5f9', borderRadius: 999, padding: '3px 10px', border: `1px solid ${profile.isActive ? '#86efac' : '#e2e8f0'}` }}>
               {profile.isActive ? 'Active' : 'Inactive'}
             </span>
           </div>
           <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 13, color: '#64748b', display: 'flex', alignItems: 'center', gap: 5 }}>
+            <span style={{ fontSize: 13, color: '#64748b', display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, wordBreak: 'break-word' }}>
               <MailOutlined style={{ fontSize: 12 }} />{profile.email}
             </span>
             {profile.phone && (
@@ -373,6 +424,22 @@ export default function Profile() {
             </span>
           </div>
         </div>
+        {role === 'agent' && coinBalance !== null && (
+          <div style={{
+            flexShrink: 0, background: '#fff', border: '1px solid #fde68a', borderRadius: 12,
+            padding: '10px 18px', textAlign: 'center', boxShadow: '0 1px 4px rgba(180,83,9,0.08)',
+          }}>
+            <div style={{ fontSize: 12, fontWeight: 600, color: '#b45309', marginBottom: 2 }}>Coins balance</div>
+            <div style={{ fontSize: 22, fontWeight: 800, color: '#0f172a', lineHeight: 1.2, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+              <span aria-hidden="true" style={{
+                width: 18, height: 18, borderRadius: '50%', flexShrink: 0,
+                background: 'radial-gradient(circle at 35% 35%, #fde68a 0%, #f59e0b 60%, #b45309 100%)',
+                boxShadow: 'inset 0 0 0 2px #fbbf24',
+              }} />
+              {coinBalance.toLocaleString()}
+            </div>
+          </div>
+        )}
       </div>
 
       <Row gutter={20}>
@@ -404,7 +471,10 @@ export default function Profile() {
               </div>
             ) : (
               <div>
+                {/* UAE PASS titleEN (Mr, Ms…), read-only; "—" when UAE PASS gave none (2026-12-15). */}
+                <InfoRow icon={<UserOutlined />} label="Title" value={profile.uaepassTitle} />
                 <InfoRow icon={<UserOutlined />}    label="Full Name"   value={profile.name} />
+                {profile.isSmallAgency && <InfoRow icon={<BankOutlined />} label="Company" value={profile.companyName} />}
                 <InfoRow icon={<MailOutlined />}    label="Email"       value={profile.email} />
                 <InfoRow icon={<PhoneOutlined />}   label="Phone"       value={profile.phone} />
                 <InfoRow icon={<IdcardOutlined />}  label="Emirates ID" value={profile.emiratesId} />
@@ -484,8 +554,8 @@ export default function Profile() {
                   <InfoRow icon={<IdcardOutlined />} label="Account No."  value={bd.accountNumber} />
                   <InfoRow icon={<IdcardOutlined />} label="IBAN"         value={bd.iban} />
                   <InfoRow icon={<IdcardOutlined />} label="SWIFT"        value={bd.swiftCode} />
-                  <InfoRow icon={<FilePdfOutlined />} label="Cheque Copy" value={bd.chequeCopy ? <a href={`${UPLOADS_BASE}/bank-docs/${bd.chequeCopy}`} target="_blank" rel="noreferrer">View</a> : 'Not uploaded'} />
-                  <InfoRow icon={<FileImageOutlined />} label="Bank Letter" value={bd.bankLetter ? <a href={`${UPLOADS_BASE}/bank-docs/${bd.bankLetter}`} target="_blank" rel="noreferrer">View</a> : 'Not uploaded'} />
+                  <InfoRow icon={<FilePdfOutlined />} label="Cheque Copy" value={bd.chequeCopy ? <PrivateFileLink folder="bank-docs" name={bd.chequeCopy}>View</PrivateFileLink> : 'Not uploaded'} />
+                  <InfoRow icon={<FileImageOutlined />} label="Bank Letter" value={bd.bankLetter ? <PrivateFileLink folder="bank-docs" name={bd.bankLetter}>View</PrivateFileLink> : 'Not uploaded'} />
                   <InfoRow
                     icon={<CheckCircleOutlined />} label="Verification"
                     value={
@@ -516,16 +586,19 @@ export default function Profile() {
           {/* Agent details + referral */}
           {role === 'agent' && (
             <Section>
-              <SectionHeader title="Agent Details" />
+              <SectionHeader title={profile.isSmallAgency ? 'Small Agency Details' : 'Agent Details'} />
               <div>
                 {profile.referredBy && (
                   <InfoRow icon={<UserOutlined />} label="Referred By" value={profile.referredBy.name || profile.referredBy.email} />
                 )}
                 {profile.isSuperAgent && (
-                  <InfoRow icon={<IdcardOutlined />} label="Super Agent Code" value={<span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#7c3aed', letterSpacing: 1 }}>{profile.superAgentCode}</span>} />
+                  <InfoRow icon={<IdcardOutlined />} label={profile.isSmallAgency ? 'Join Code' : 'Super Agent Code'} value={<span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#7c3aed', letterSpacing: 1 }}>{profile.superAgentCode}</span>} />
+                )}
+                {profile.isSmallAgency && (
+                  <div style={{ fontSize: 12, color: '#64748b', padding: '10px 20px' }}>Your agents join you with this code.</div>
                 )}
                 {profile.superAgent && (
-                  <InfoRow icon={<UserOutlined />} label="Super Agent" value={profile.superAgent.name} />
+                  <InfoRow icon={<UserOutlined />} label={isSmallPartner(profile.superAgent) ? 'Small Agency' : 'Super Agent'} value={partnerName(profile.superAgent)} />
                 )}
               </div>
               {!profile.isSuperAgent && !profile.superAgent && !profile.agency && (
@@ -536,10 +609,20 @@ export default function Profile() {
                   <div style={{ fontSize: 11, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 8 }}>
                     Customer Referral Link
                   </div>
+                  <Select
+                    allowClear
+                    showSearch
+                    optionFilterProp="label"
+                    placeholder="All banks (optional: pick one bank)"
+                    value={linkBank}
+                    onChange={(v) => { setLinkBank(v ?? null); setCopiedLink(false); }}
+                    options={linkBanks}
+                    style={{ width: '100%', marginBottom: 8 }}
+                  />
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: '#f8fafc', borderRadius: 10, padding: '9px 12px', border: '1px solid #e2e8f0' }}>
                     <LinkOutlined style={{ color: '#7C3AED', flexShrink: 0 }} />
                     <span style={{ flex: 1, fontSize: 12, color: '#7C3AED', fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {`${window.location.origin}/ref/${profile.referralCode}`}
+                      {referralLink}
                     </span>
                     <Tooltip title={copiedLink ? 'Copied!' : 'Copy link'}>
                       <Button
@@ -621,7 +704,7 @@ export default function Profile() {
           >
             <Input.Password placeholder="Enter your password to confirm" size="large" style={{ borderRadius: 8 }} />
           </Form.Item>
-          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end' }}>
             <Button onClick={() => setDeleteModal(false)} style={{ borderRadius: 8 }}>Cancel</Button>
             <Button danger type="primary" htmlType="submit" loading={deleting} icon={<DeleteOutlined />} style={{ borderRadius: 8, fontWeight: 600 }}>
               Yes, Delete My Account

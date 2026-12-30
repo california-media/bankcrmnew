@@ -9,13 +9,14 @@ import {
   UserAddOutlined, SyncOutlined, MessageOutlined, ProjectOutlined, WalletOutlined,
   SettingOutlined, MailOutlined, NotificationOutlined, ReadOutlined, FileProtectOutlined,
   BarChartOutlined, StarOutlined, RiseOutlined, LockOutlined, GiftOutlined, FolderOutlined,
-  CustomerServiceOutlined, ApartmentOutlined,
+  CustomerServiceOutlined, ApartmentOutlined, RollbackOutlined, SendOutlined, ShopOutlined,
 } from '@ant-design/icons';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { logout, updateProfile } from '../store/slices/authSlice';
 import { NotificationsProvider, useNotificationsContext } from '../contexts/NotificationsContext';
 import { withDirham } from '../utils/dirham';
+import GlobalSearch from './GlobalSearch';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 
@@ -24,6 +25,9 @@ dayjs.extend(relativeTime);
 const UPLOADS_BASE = import.meta.env.VITE_UPLOADS_BASE || (import.meta.env.VITE_API_URL || 'http://localhost:5000/api').replace(/\/api$/, '/uploads');
 
 const { Header, Sider, Content } = Layout;
+
+// Roles that have a /<role>/notifications page.
+const NOTIFICATION_PAGE_ROLES = ['admin', 'agency', 'agent', 'employee'];
 const { useBreakpoint } = Grid;
 
 const TYPE_ICONS = {
@@ -33,6 +37,8 @@ const TYPE_ICONS = {
   employee_status_updated: <SyncOutlined />,
   note_added:              <MessageOutlined />,
   commission_payable:      <DollarOutlined />,
+  reward_clawed_back:      <RollbackOutlined />,
+  announcement:            <NotificationOutlined />,
 };
 
 const TYPE_COLORS = {
@@ -42,6 +48,8 @@ const TYPE_COLORS = {
   employee_status_updated: '#0891b2',
   note_added:              '#d97706',
   commission_payable:      '#16a34a',
+  reward_clawed_back:      '#dc2626',
+  announcement:            '#7C3AED',
 };
 
 const menusByRole = {
@@ -50,6 +58,7 @@ const menusByRole = {
     { key: '/admin/leads',             icon: <AuditOutlined />,        label: <Link to="/admin/leads">All Leads</Link> },
     { key: '/admin/agents',            icon: <IdcardOutlined />,       label: <Link to="/admin/agents">Agents</Link> },
     { key: '/admin/super-agents',      icon: <ApartmentOutlined />,    label: <Link to="/admin/super-agents">Super Agents</Link> },
+    { key: '/admin/small-agencies',    icon: <ShopOutlined />,         label: <Link to="/admin/small-agencies">Small Agencies</Link> },
     { key: '/admin/agencies',          icon: <TeamOutlined />,         label: <Link to="/admin/agencies">Agencies</Link> },
     { key: '/admin/banks',             icon: <BankOutlined />,         label: <Link to="/admin/banks">Banks</Link> },
     { key: '/admin/card-products',     icon: <CreditCardOutlined />,   label: <Link to="/admin/card-products">Card Products</Link> },
@@ -70,6 +79,7 @@ const menusByRole = {
     { key: '/admin/support',           icon: <CustomerServiceOutlined />, label: <Link to="/admin/support">Support Tickets</Link> },
     { key: '/admin/notifications',     icon: <BellOutlined />,         label: <Link to="/admin/notifications">Notifications</Link> },
     { key: '/admin/notices',           icon: <NotificationOutlined />, label: <Link to="/admin/notices">Notices</Link> },
+    { key: '/admin/notification-center', icon: <SendOutlined />,       label: <Link to="/admin/notification-center">Notification Center</Link> },
     { key: '/admin/blog',              icon: <ReadOutlined />,         label: <Link to="/admin/blog">Blog Posts</Link> },
     { key: '/admin/legal-pages',       icon: <FileProtectOutlined />,  label: <Link to="/admin/legal-pages">Legal Pages</Link> },
     { key: '/admin/reports-group',      icon: <BarChartOutlined />,     label: 'Reports', children: [
@@ -80,7 +90,6 @@ const menusByRole = {
     { key: '/admin/coins',             icon: <DollarOutlined />,       label: <Link to="/admin/coins">Coins & Vouchers</Link> },
     { key: '/admin/companies',         icon: <ApartmentOutlined />,    label: <Link to="/admin/companies">Companies</Link> },
     { key: '/admin/email-settings',    icon: <SettingOutlined />,      label: <Link to="/admin/email-settings">Email Settings</Link> },
-    { key: '/admin/promotions',        icon: <GiftOutlined />,         label: <Link to="/admin/promotions">Promotions</Link> },
     { key: '/admin/resources',         icon: <FolderOutlined />,       label: <Link to="/admin/resources">Resources</Link> },
   ],
   agent: [
@@ -92,7 +101,6 @@ const menusByRole = {
     { key: '/agent/reports',          icon: <BarChartOutlined />,     label: <Link to="/agent/reports">Reports</Link> },
     { key: '/agent/notifications',    icon: <BellOutlined />,         label: <Link to="/agent/notifications">Notifications</Link> },
     { key: '/agent/settings',         icon: <SettingOutlined />,      label: <Link to="/agent/settings">Settings</Link> },
-    { key: '/agent/promotions',       icon: <GiftOutlined />,         label: <Link to="/agent/promotions">Promotion</Link> },
     { key: '/agent/resources',        icon: <FolderOutlined />,       label: <Link to="/agent/resources">Resources</Link> },
     { key: '/agent/support',          icon: <CustomerServiceOutlined />, label: <Link to="/agent/support">Support</Link> },
   ],
@@ -136,7 +144,7 @@ const menusByRole = {
 const ADMIN_SCOPE_MENU_KEYS = {
   product: ['/admin/banks', '/admin/card-products', '/admin/loan-products', '/admin/account-products', '/admin/featured-products', '/admin/product-of-month', '/admin/support'],
   leads:   ['/admin', '/admin/leads', '/admin/pipeline', '/admin/employee-statuses', '/admin/consent-logs', '/admin/reports-group', '/admin/support'],
-  finance: ['/admin/payouts', '/admin/receive', '/admin/bucket-requests', '/admin/reports-group', '/admin/support'],
+  finance: ['/admin/small-agencies', '/admin/payouts', '/admin/receive', '/admin/bucket-requests', '/admin/reports-group', '/admin/support'],
 };
 
 // Agency Coordinator/Account Access — an 'employee' role, but filtered from
@@ -223,23 +231,28 @@ function AppLayoutInner() {
     : menusByRole[user.role] || [];
   const allowedAdminKeys = user.role === 'admin' ? ADMIN_SCOPE_MENU_KEYS[user.adminScope] : null;
   const scopedByKeys = allowedAdminKeys ? baseItems.filter((item) => allowedAdminKeys.includes(item.key)) : baseItems;
-  // Coins & Vouchers, Companies and Email Settings are super admin only (admin with no adminScope).
+  // Coins & Vouchers, Companies, Email Settings and Notification Center are super admin only (admin with no adminScope).
   const isSuperAdmin = user.role === 'admin' && !user.adminScope;
-  const SUPER_ADMIN_KEYS = ['/admin/coins', '/admin/companies', '/admin/email-settings'];
+  const SUPER_ADMIN_KEYS = ['/admin/coins', '/admin/companies', '/admin/email-settings', '/admin/notification-center'];
   const scopedItems = scopedByKeys.filter((item) => !SUPER_ADMIN_KEYS.includes(item.key) || isSuperAdmin);
   let items = user.role === 'agency' && user.canViewPayouts
     ? [...scopedItems, { key: '/agency/agent-payouts', icon: <DollarOutlined />, label: <Link to="/agency/agent-payouts">Agent Payouts</Link> }]
     : scopedItems;
-  // Super Agent = the agent sidebar plus their sub-agent views
+  // Super agent / small agency = the agent sidebar plus the views of their agents
   if (user.role === 'agent' && user.isSuperAgent) {
     const superAgentItems = [
-      { key: '/agent/sub-agents',      icon: <ApartmentOutlined />,       label: <Link to="/agent/sub-agents">My Sub-Agents</Link> },
-      { key: '/agent/sub-agent-leads', icon: <AuditOutlined />,           label: <Link to="/agent/sub-agent-leads">Sub-Agent Leads</Link> },
+      { key: '/agent/sub-agents',      icon: <ApartmentOutlined />,       label: <Link to="/agent/sub-agents">{user.isSmallAgency ? 'My Agents' : 'My Sub-Agents'}</Link> },
+      { key: '/agent/sub-agent-leads', icon: <AuditOutlined />,           label: <Link to="/agent/sub-agent-leads">{user.isSmallAgency ? "Agents' Leads" : 'Sub-Agent Leads'}</Link> },
+      ...(user.isSmallAgency && user.canSetAgentRates
+        ? [{ key: '/agent/agent-amounts', icon: <DollarOutlined />,       label: <Link to="/agent/agent-amounts">Agent Amounts</Link> }]
+        : []),
     ];
     const at = items.findIndex((i) => i.key === '/agent/leads/new') + 1;
     items = [...items.slice(0, at), ...superAgentItems, ...items.slice(at)];
   }
-  const effectiveTitle = agencyEmployeeKeys ? AGENCY_EMPLOYEE_TYPE_TITLE[user.employeeType] : titleByRole[user.role];
+  const effectiveTitle = agencyEmployeeKeys ? AGENCY_EMPLOYEE_TYPE_TITLE[user.employeeType] : user.isSmallAgency ? 'Small Agency' : titleByRole[user.role];
+  const displayName = (user.isSmallAgency && user.companyName) || user.name || user.email;
+  const notifRole = agencyEmployeeKeys ? 'agency' : user.role;
   const roleColor = ROLE_COLORS[user.role] || '#1e40af';
 
   const onMenuAction = ({ key }) => {
@@ -332,11 +345,11 @@ function AppLayoutInner() {
               src={user.avatar ? `${UPLOADS_BASE}/avatars/${user.avatar}` : undefined}
               style={{ background: roleColor, fontWeight: 600, fontSize: 11, flexShrink: 0 }}
             >
-              {(user.name || user.email)[0].toUpperCase()}
+              {displayName[0].toUpperCase()}
             </Avatar>
             <div style={{ minWidth: 0 }}>
               <div style={{ color: '#0f172a', fontSize: 12, fontWeight: 500, lineHeight: 1.3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {user.name || user.email}
+                {displayName}
               </div>
               <div style={{ color: '#64748b', fontSize: 10, fontWeight: 400 }}>{effectiveTitle}</div>
               {user.agencyName && (
@@ -428,7 +441,7 @@ function AppLayoutInner() {
 
           <div style={{ minWidth: 0, flex: '0 1 auto' }}>
             <Typography.Text style={{ fontSize: isMobile ? 13 : 14, fontWeight: 500, color: '#374151', whiteSpace: 'nowrap', display: 'block' }}>
-              {user.role === 'agent' ? (user.isSuperAgent ? 'Super Agent' : 'Referral Partner') : effectiveTitle} Panel
+              {user.role === 'agent' ? (user.isSmallAgency ? effectiveTitle : user.isSuperAgent ? 'Super Agent' : 'Referral Partner') : effectiveTitle} Panel
             </Typography.Text>
             {!isMobile && (
               <div style={{ fontSize: 11, color: '#b0b8c8', marginTop: 1, fontWeight: 400 }}>
@@ -438,6 +451,19 @@ function AppLayoutInner() {
           </div>
 
           <Space size={isMobile ? 8 : 16} align="center" style={{ flexShrink: 0 }}>
+            {/* Agent global search (same as the mobile app's): leads, products and pages; Ctrl/⌘ K. */}
+            {user.role === 'agent' && <GlobalSearch />}
+            {/* On phones the 320px popover doesn't fit beside the bell — open the full notifications page instead. */}
+            {isMobile && NOTIFICATION_PAGE_ROLES.includes(notifRole) ? (
+              <Badge count={unreadCount} overflowCount={99} size="small">
+                <div
+                  onClick={() => navigate(`/${notifRole}/notifications`)}
+                  style={{ cursor: 'pointer', padding: '4px 6px', borderRadius: 8 }}
+                >
+                  <BellOutlined style={{ fontSize: 18, color: '#475569' }} />
+                </div>
+              </Badge>
+            ) : (
             <Popover
               placement="bottomRight"
               trigger="click"
@@ -449,7 +475,7 @@ function AppLayoutInner() {
               content={
                 <NotifDropdown
                   notifications={notifications}
-                  role={agencyEmployeeKeys ? 'agency' : user.role}
+                  role={notifRole}
                   markRead={markRead}
                   markAllRead={markAllRead}
                   navigate={navigate}
@@ -466,6 +492,7 @@ function AppLayoutInner() {
                 </div>
               </Badge>
             </Popover>
+            )}
 
             <Dropdown menu={{ items: [
               { key: 'profile', icon: <UserOutlined />, label: 'My Profile' },
@@ -482,11 +509,11 @@ function AppLayoutInner() {
                   src={user.avatar ? `${UPLOADS_BASE}/avatars/${user.avatar}` : undefined}
                   style={{ backgroundColor: roleColor, fontWeight: 700, flexShrink: 0 }}
                 >
-                  {(user.name || user.email)[0].toUpperCase()}
+                  {displayName[0].toUpperCase()}
                 </Avatar>
                 {!isMobile && (
                   <div style={{ lineHeight: 1.2 }}>
-                    <div style={{ fontWeight: 500, fontSize: 13, color: '#0f172a' }}>{user.name || user.email}</div>
+                    <div style={{ fontWeight: 500, fontSize: 13, color: '#0f172a' }}>{displayName}</div>
                     <div style={{ fontSize: 11, fontWeight: 400, color: token.colorTextSecondary }}>{effectiveTitle}</div>
                   </div>
                 )}
@@ -502,7 +529,7 @@ function AppLayoutInner() {
           background: 'transparent',
           minHeight: 280,
         }}>
-          <div style={{ maxWidth: 1160, margin: '0 auto' }}>
+          <div style={{ maxWidth: 1600, margin: '0 auto' }}>
             <Outlet />
           </div>
         </Content>

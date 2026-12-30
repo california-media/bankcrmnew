@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Table, Button, Input, Select, Tabs, Row, Col, Tag, Grid } from 'antd';
 import { PlusOutlined, SearchOutlined, TableOutlined, AppstoreOutlined } from '@ant-design/icons';
-import { Link, useNavigate } from 'react-router-dom';
-import { useLeadView } from '../../utils/leadViews';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
+import { useLeadView, effectiveStatus } from '../../utils/leadViews';
+import { isClawedBack } from '../../utils/leadClawback';
+import ClawedBackTag from '../../utils/clawedBackTag';
+import { productNameOf } from '../../utils/productTypes';
 import LeadViewBanner from '../../components/LeadViewBanner';
+import WaitingCustomerLinks from '../../components/WaitingCustomerLinks';
 import api from '../../api/client';
 import { aed } from '../../utils/dirham';
 
@@ -67,9 +71,12 @@ const StatusPill = ({ status }) => {
 
 function MyLeads() {
   const navigate = useNavigate();
+  const location = useLocation();
   const screens = useBreakpoint();
   const isMobile = !screens.md;
   const [leads, setLeads] = useState([]);
+  // Links sent to customers who have not submitted yet: not leads, so never in the counts above them.
+  const [waiting, setWaiting] = useState([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState();
@@ -90,6 +97,7 @@ function MyLeads() {
 
   useEffect(() => {
     load();
+    api.get('/leads/customer-links').then((r) => setWaiting(r.data)).catch(() => {});
     api.get('/employee-statuses?statusType=lead_label').then((r) => setLabelStatuses(r.data.filter((s) => s.isActive))).catch(() => {});
   }, []);
 
@@ -101,10 +109,13 @@ function MyLeads() {
       if (view) {
         if (!view.match(l)) return false;
       } else if (!q) {
+        // A clawed-back lead sits only in its own tab, whatever its approved / disbursed status.
+        const st = effectiveStatus(l);
         if (leadsTab === 'referral' && !isPendingReferral) return false;
-        if (leadsTab === 'archive' && l.status !== 'disbursed') return false;
-        if (leadsTab === 'rejected' && l.status !== 'rejected') return false;
-        if (leadsTab === 'active' && (l.status === 'disbursed' || l.status === 'rejected' || isPendingReferral)) return false;
+        if (leadsTab === 'archive' && st !== 'disbursed') return false;
+        if (leadsTab === 'rejected' && st !== 'rejected') return false;
+        if (leadsTab === 'clawed_back' && st !== 'clawed_back') return false;
+        if (leadsTab === 'active' && (['disbursed', 'rejected', 'clawed_back'].includes(st) || isPendingReferral)) return false;
       }
       if (statusFilter && String(l.employeeStatus?._id) !== statusFilter) return false;
       if (productFilter && l.productType !== productFilter) return false;
@@ -112,15 +123,17 @@ function MyLeads() {
     });
   }, [leads, search, statusFilter, productFilter, leadsTab, view]);
 
-  const activeCount = leads.filter(l => l.status !== 'disbursed' && l.status !== 'rejected' && !(l.isReferral && !l.productType)).length;
+  const activeCount = leads.filter(l => !['disbursed', 'rejected', 'clawed_back'].includes(effectiveStatus(l)) && !(l.isReferral && !l.productType)).length;
   const rejectedCount = leads.filter(l => l.status === 'rejected').length;
-  const archiveCount = leads.filter(l => l.status === 'disbursed').length;
+  const archiveCount = leads.filter(l => effectiveStatus(l) === 'disbursed').length;
+  const clawedBackCount = leads.filter(isClawedBack).length;
   const referralCount = leads.filter(l => l.isReferral && !l.productType).length;
 
+  const showWaiting = !view && leadsTab === 'waiting';
+  const waitingShown = waiting.filter((l) => l.customerName.toLowerCase().includes(search.trim().toLowerCase()));
+
   const renderProduct = (row) => {
-    if (row.productType === 'credit_card' && row.cardProduct) return row.cardProduct.name || 'Credit Card';
-    if (row.productType === 'loan' && row.loanProduct) return row.loanProduct.name || 'Loan';
-    return PRODUCTS.find((p) => p.value === row.productType)?.label || row.productType;
+    return productNameOf(row) || row.productType;
   };
 
   const columns = [
@@ -155,6 +168,7 @@ function MyLeads() {
             {row.activateDone && <span style={{ fontSize: 9, fontWeight: 700, color: '#15803d', background: '#dcfce7', border: '1px solid #86efac', borderRadius: 999, padding: '0 5px', whiteSpace: 'nowrap' }}>Activated ✓</span>}
           </div>
         ) : null;
+        if (isClawedBack(row)) return <div><ClawedBackTag lead={row} />{badges}</div>;
         if (['approved', 'disbursed', 'rejected'].includes(row.status)) return <div><StatusPill status={row.status} />{badges}</div>;
         if (!row.employeeStatus) return <div><StatusPill status={row.status} />{badges}</div>;
         const COLOR_MAP = { blue: '#3b82f6', green: '#22c55e', gold: '#eab308', orange: '#f97316', red: '#ef4444', cyan: '#06b6d4', purple: '#a855f7', default: '#94a3b8', volcano: '#f97316' };
@@ -191,12 +205,18 @@ function MyLeads() {
     {
       title: <ColHead>Expected Earning</ColHead>,
       align: 'right',
-      render: (_, row) => (
+      render: (_, row) => (isClawedBack(row) ? (
+        // The reward was taken back: the amount is no longer earned.
+        <div style={{ textAlign: 'right' }}>
+          <div style={{ fontWeight: 700, fontSize: 13, color: '#94a3b8', textDecoration: 'line-through' }}>{aed(row.commission)}</div>
+          <div style={{ fontSize: 10, color: '#dc2626', fontWeight: 600 }}>CLAWED BACK</div>
+        </div>
+      ) : (
         <div style={{ textAlign: 'right' }}>
           <div style={{ fontWeight: 700, fontSize: 13, color: row.commissionStatus === 'paid' ? '#16a34a' : '#7C3AED' }}>{aed(row.commission)}</div>
           {row.commissionStatus === 'paid' && <div style={{ fontSize: 10, color: '#16a34a', fontWeight: 600 }}>RECEIVED</div>}
         </div>
-      ),
+      )),
     },
   ];
 
@@ -225,6 +245,7 @@ function MyLeads() {
           style={{ width: isMobile ? '100%' : 280, flexShrink: 0, borderRadius: 6 }}
         />
         <Select
+          showSearch optionFilterProp="label"
           allowClear
           placeholder="All Stages"
           value={statusFilter}
@@ -249,13 +270,17 @@ function MyLeads() {
         style={{ marginBottom: 8 }}
         items={[
           { key: 'active', label: `Active (${activeCount})` },
+          ...(waiting.length || showWaiting ? [{ key: 'waiting', label: `Waiting for customer (${waiting.length})` }] : []),
           { key: 'referral', label: `Referral Leads (${referralCount})` },
           { key: 'rejected', label: `Rejected (${rejectedCount})` },
           { key: 'archive', label: `Approved (${archiveCount})` },
+          ...(clawedBackCount ? [{ key: 'clawed_back', label: `Clawed back (${clawedBackCount})` }] : []),
         ]}
       />
 
-      {viewMode === 'table' && !isMobile ? (
+      {showWaiting ? (
+        <WaitingCustomerLinks links={waitingShown} onRenewed={(link) => setWaiting((all) => all.map((l) => (l._id === link._id ? link : l)))} />
+      ) : viewMode === 'table' && !isMobile ? (
         <div style={{ border: '1px solid #e2e8f0', borderRadius: 10, overflow: 'hidden' }}>
           <Table
             size="small"
@@ -263,7 +288,7 @@ function MyLeads() {
             loading={loading}
             dataSource={filtered}
             columns={columns}
-            onRow={(row) => ({ onClick: () => navigate(`/agent/leads/${row._id}`), style: { cursor: 'pointer' } })}
+            onRow={(row) => ({ onClick: () => navigate(`/agent/leads/${row._id}`, { state: { from: location.pathname + location.search } }), style: { cursor: 'pointer' } })}
           />
         </div>
       ) : (
@@ -273,7 +298,7 @@ function MyLeads() {
             return (
               <Col key={row._id} xs={24} sm={12} lg={8} xl={6}>
                 <div
-                  onClick={() => navigate(`/agent/leads/${row._id}`)}
+                  onClick={() => navigate(`/agent/leads/${row._id}`, { state: { from: location.pathname + location.search } })}
                   className="lead-card"
                   style={{
                     borderRadius: 14, border: '1px solid #ede9fe', cursor: 'pointer', height: '100%',
@@ -284,7 +309,9 @@ function MyLeads() {
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                     <span style={{ fontFamily: 'monospace', fontSize: 11, color: '#94a3b8' }}>{row.leadNumber || '—'}</span>
-                    <Tag color={statusMeta?.color} style={{ margin: 0, fontSize: 10 }}>{statusMeta?.label || row.status}</Tag>
+                    {isClawedBack(row)
+                      ? <ClawedBackTag lead={row} style={{ fontSize: 10 }} />
+                      : <Tag color={statusMeta?.color} style={{ margin: 0, fontSize: 10 }}>{statusMeta?.label || row.status}</Tag>}
                   </div>
                   <div style={{ fontWeight: 600, fontSize: 14, color: '#0f172a', marginBottom: 2 }}>{row.customerName}</div>
                   <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 8 }}>{row.phone}</div>
@@ -293,10 +320,12 @@ function MyLeads() {
                       {row.bank.name}
                     </span>
                   )}
-                  <div style={{ fontSize: 12, fontWeight: 500, color: '#334155' }}>{renderProduct(row)}</div>
+                  <div style={{ fontSize: 12, fontWeight: 500, color: '#334155', marginBottom: 10 }}>{renderProduct(row)}</div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #f1f5f9', paddingTop: 10 }}>
                     <span style={{ fontSize: 11, color: '#94a3b8' }}>{relTime(row.updatedAt || row.createdAt)}</span>
-                    <span style={{ fontWeight: 700, fontSize: 13, color: row.commissionStatus === 'paid' ? '#16a34a' : '#7C3AED' }}>{aed(row.commission)}</span>
+                    {isClawedBack(row)
+                      ? <span style={{ fontWeight: 700, fontSize: 13, color: '#94a3b8', textDecoration: 'line-through' }}>{aed(row.commission)}</span>
+                      : <span style={{ fontWeight: 700, fontSize: 13, color: row.commissionStatus === 'paid' ? '#16a34a' : '#7C3AED' }}>{aed(row.commission)}</span>}
                   </div>
                 </div>
               </Col>

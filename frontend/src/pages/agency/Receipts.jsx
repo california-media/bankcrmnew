@@ -7,9 +7,8 @@ import { SearchOutlined, FileTextOutlined, UploadOutlined, CheckCircleOutlined, 
 import { useNavigate } from 'react-router-dom';
 import api from '../../api/client';
 import { aed } from '../../utils/dirham';
+import { PrivateFileLink } from '../../components/PrivateFile';
 
-const API_BASE = import.meta.env.VITE_API_URL?.replace(/\/api$/, '') || 'http://localhost:5000';
-const UPLOADS_BASE = import.meta.env.VITE_UPLOADS_BASE || `${API_BASE}/uploads`;
 
 export default function AgencyReceipts() {
   const navigate = useNavigate();
@@ -147,15 +146,14 @@ export default function AgencyReceipts() {
               </Typography.Text>
             )}
             {row.disbursementReceiptFile && (
-              <a
-                href={`${UPLOADS_BASE}/receipts/${row.disbursementReceiptFile}`}
-                target="_blank"
-                rel="noreferrer"
+              <PrivateFileLink
+                folder="receipts"
+                name={row.disbursementReceiptFile}
                 style={{ fontSize: 11 }}
                 onClick={(e) => e.stopPropagation()}
               >
                 View file
-              </a>
+              </PrivateFileLink>
             )}
           </Space>
         ) : (
@@ -186,7 +184,7 @@ export default function AgencyReceipts() {
 
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
         <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, color: '#0f172a' }}>Receipts</h2>
         {selectedRowKeys.length > 0 && (
           <Button
@@ -199,7 +197,7 @@ export default function AgencyReceipts() {
         )}
       </div>
 
-      <Row gutter={16} style={{ marginBottom: 20 }}>
+      <Row gutter={[16, 16]} style={{ marginBottom: 20 }}>
         <Col xs={24} sm={8}>
           <Card size="small" style={{ borderRadius: 10, borderLeft: '4px solid #7C3AED', background: '#f3e8ff', border: '1px solid #e9d5ff' }} styles={{ body: { padding: '14px 16px' } }}>
             <Statistic title={<span style={{ fontSize: 12, color: '#7C3AED', fontWeight: 600 }}>Total Disbursed</span>} value={stats.total} valueStyle={{ fontWeight: 800, color: '#7C3AED', fontSize: 22 }} />
@@ -217,14 +215,14 @@ export default function AgencyReceipts() {
         </Col>
       </Row>
 
-      <div className="leads-filter-bar" style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
+      <div className="leads-filter-bar" style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
         <Input
           allowClear
           placeholder="Search client or lead ID..."
           prefix={<SearchOutlined />}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          style={{ width: 280, borderRadius: 20 }}
+          style={{ width: '100%', maxWidth: 280, borderRadius: 20 }}
         />
         <span style={{ fontSize: 12, color: '#94a3b8' }}>{filtered.length} records</span>
       </div>

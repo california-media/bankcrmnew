@@ -1,24 +1,29 @@
 import { useEffect, useState, useMemo } from 'react';
 import {
   Table, Tag, Typography, Button, Input, InputNumber, Form, Modal, Segmented,
-  Space, message, Tabs, Card, Row, Col, Descriptions, Divider, Alert, Upload, Statistic,
+  Space, message, Tabs, Card, Row, Col, Descriptions, Divider, Alert, Upload, Statistic, DatePicker,
 } from 'antd';
 import {
   WalletOutlined, CheckOutlined, HistoryOutlined, UploadOutlined, PaperClipOutlined,
-  ClockCircleOutlined, CheckCircleOutlined, TransactionOutlined, PlusOutlined,
+  ClockCircleOutlined, CheckCircleOutlined, TransactionOutlined, PlusOutlined, SearchOutlined, RollbackOutlined,
 } from '@ant-design/icons';
 
-const API_BASE = import.meta.env.VITE_API_URL?.replace(/\/api$/, '') || 'http://localhost:5000';
-const UPLOADS_BASE = import.meta.env.VITE_UPLOADS_BASE || `${API_BASE}/uploads`;
 import dayjs from 'dayjs';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import api from '../../api/client';
 import { aed } from '../../utils/dirham';
+import { matchesSearch } from '../../utils/search';
+import { filterClawbacks } from '../../utils/clawbackViews';
+import { ClawbackRepaidNote } from '../../utils/clawedBackTag';
+import { PrivateFileLink } from '../../components/PrivateFile';
 
 
 function AgencyPayouts() {
-  const [searchParams] = useSearchParams();
-  const [tab, setTab] = useState(searchParams.get('tab') || 'pending');
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  // The tab lives in the URL (?tab=), so Back from a lead returns to it.
+  const tab = searchParams.get('tab') || 'pending';
 
   const [pendingLeads, setPendingLeads] = useState([]);
   const [history, setHistory] = useState([]);
@@ -37,20 +42,36 @@ function AgencyPayouts() {
   const [walletSubmitting, setWalletSubmitting] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState('bank'); // 'bank' | 'bucket'
   const [bucketRequests, setBucketRequests] = useState([]);
+  const [search, setSearch] = useState('');
+  // Clawbacks on this agency's leads. Coordinators get 403, so the tab stays hidden unless this loads.
+  const [clawbacks, setClawbacks] = useState([]);
+  const [clawbacksAllowed, setClawbacksAllowed] = useState(true);
+  const [clawbackRange, setClawbackRange] = useState(null);
+  // What this agency itself owes from clawbacks (taken from its wallet as money comes in). Missing = 0.
+  const [clawbackOwed, setClawbackOwed] = useState(0);
 
   const load = async () => {
     setLoading(true);
     try {
-      const [pendRes, histRes, bucketRes, reqRes] = await Promise.allSettled([
+      const [pendRes, histRes, bucketRes, reqRes, clawRes] = await Promise.allSettled([
         api.get('/agency-payouts/pending'),
         api.get('/agency-payouts/history'),
         api.get('/agency-payouts/bucket'),
         api.get('/agency-payouts/bucket-requests'),
+        api.get('/clawbacks'),
       ]);
       if (pendRes.status === 'fulfilled')   setPendingLeads(pendRes.value.data);
       if (histRes.status === 'fulfilled')   setHistory(histRes.value.data);
       if (bucketRes.status === 'fulfilled') setBucketBalance(bucketRes.value.data.bucketBalance || 0);
       if (reqRes.status === 'fulfilled')    setBucketRequests(reqRes.value.data);
+      if (clawRes.status === 'fulfilled') {
+        setClawbacks(clawRes.value.data?.clawbacks || []);
+        setClawbackOwed(Number(clawRes.value.data?.owed) || 0);
+      } else if (clawRes.reason?.response?.status === 403) {
+        setClawbacksAllowed(false);
+      } else {
+        message.error('Failed to load clawbacks');
+      }
     } finally {
       setLoading(false);
     }
@@ -72,7 +93,7 @@ function AgencyPayouts() {
     [pendingLeads, selectedRowKeys]
   );
   const selectedTotal = useMemo(
-    () => selectedLeads.reduce((sum, l) => sum + (l.grossCommission || 0), 0),
+    () => Math.round(selectedLeads.reduce((sum, l) => sum + (l.grossCommission || 0), 0) * 100) / 100,
     [selectedLeads]
   );
 
@@ -140,6 +161,25 @@ function AgencyPayouts() {
 
   const newLeads = useMemo(() => pendingLeads.filter((l) => l.agencyPaymentStatus === 'pending'), [pendingLeads]);
   const submittedLeads = useMemo(() => pendingLeads.filter((l) => l.agencyPaymentStatus === 'agency_paid'), [pendingLeads]);
+
+  // Search only narrows the tables; stat cards and tab counts stay on full totals.
+  const leadMatches = (l) => matchesSearch(search, l.customerName, l.leadNumber, l.phone, l.bank?.name, l.cardProduct?.name, l.loanProduct?.name);
+  const shownNewLeads = newLeads.filter(leadMatches);
+  const shownSubmittedLeads = submittedLeads.filter(leadMatches);
+  const shownHistory = history.filter((h) => (h.leads || []).some(leadMatches) || matchesSearch(search, h.receiptNote));
+  const shownBucketRequests = bucketRequests.filter((r) => matchesSearch(search, r.note, r.status, r.rejectionReason));
+  const shownClawbacks = useMemo(
+    () => filterClawbacks(clawbacks, { search, range: clawbackRange }),
+    [clawbacks, search, clawbackRange],
+  );
+  // Only this agency's own clawbacks refund it; referral rows (its reward on another agency's lead) never do.
+  const shownClawbackRefund = shownClawbacks.reduce((s, c) => s + (c.kind === 'referral' ? 0 : Number(c.grossRefunded) || 0), 0);
+
+  const changeTab = (k) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', k);
+    setSearchParams(next, { replace: true });
+  };
 
   const pendingColumns = [
     {
@@ -226,21 +266,26 @@ function AgencyPayouts() {
       title: 'Bucket Added',
       dataIndex: 'bucketAdded',
       align: 'right',
-      render: (v) => v > 0 ? <Tag color="green">+{aed(v)}</Tag> : '—',
+      // Part of the overage may have repaid clawback debt instead (clawbackRepaid).
+      render: (v, row) => (
+        <div>
+          {v > 0 ? <Tag color="green">+{aed(v)}</Tag> : '—'}
+          <ClawbackRepaidNote record={row} />
+        </div>
+      ),
     },
     {
       title: 'Receipt',
       render: (_, row) => {
         if (row.receiptFile) {
           return (
-            <a
-              href={`${UPLOADS_BASE}/receipts/${row.receiptFile}`}
-              target="_blank"
-              rel="noreferrer"
+            <PrivateFileLink
+              folder="receipts"
+              name={row.receiptFile}
               style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 4 }}
             >
               <PaperClipOutlined /> View file
-            </a>
+            </PrivateFileLink>
           );
         }
         return row.receiptNote
@@ -250,9 +295,84 @@ function AgencyPayouts() {
     },
   ];
 
+  const greyLine = (children) => <div style={{ fontSize: 11, color: '#94a3b8' }}>{children}</div>;
+  const clawbackColumns = [
+    { title: 'Date', dataIndex: 'createdAt', render: (d) => (d ? new Date(d).toLocaleDateString() : '—') },
+    {
+      title: 'Lead',
+      // Referral rows: another agency's lead, which this agency can't open (no lead _id).
+      render: (_, r) => {
+        if (r.kind === 'referral') {
+          return (
+            <div>
+              <span style={{ fontFamily: 'monospace' }}>{r.lead?.leadNumber || '—'}</span>
+              <div><Tag color="purple" style={{ marginTop: 2, marginInlineEnd: 0, fontSize: 11 }}>Referral</Tag></div>
+            </div>
+          );
+        }
+        return r.lead?._id
+          ? <Typography.Link onClick={() => navigate(`/agency/leads/${r.lead._id}`, { state: { from: location.pathname + location.search } })} style={{ fontFamily: 'monospace' }}>{r.lead.leadNumber || 'Open'}</Typography.Link>
+          : '—';
+      },
+    },
+    { title: 'Customer', render: (_, r) => <span style={{ fontWeight: 600 }}>{r.lead?.customerName || '—'}</span> },
+    { title: 'Agent', render: (_, r) => (r.kind === 'referral' ? '—' : r.agent?.name || '—') },
+    { title: 'Reason', dataIndex: 'reason', render: (v) => <div style={{ maxWidth: 260, whiteSpace: 'normal' }}>{v}</div> },
+    {
+      title: 'Refund to You',
+      align: 'right',
+      // agencyNetted: part of the refund kept to cover a reward you received for this lead.
+      // agencyPaid: you had paid MySilah for it; if not, it just comes off your bill.
+      // agencyTakenFromWallet: taken from your wallet at clawback to cover that reward.
+      // agencyRefundToDebt: part of the refund that repaid your earlier clawback debt.
+      // Referral rows: the referral reward you got on another agency's lead, clawed back
+      // (referralLost: not paid yet, cancelled; referralOwed: paid, owed back;
+      // referralTakenFromWallet: part of referralOwed taken from your wallet).
+      render: (_, r) => {
+        if (r.kind === 'referral') {
+          const lost = Number(r.referralLost) || 0;
+          const owed = Number(r.referralOwed) || 0;
+          const taken = Number(r.referralTakenFromWallet) || 0;
+          return (
+            <div>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>Referral reward clawed back</Typography.Text>
+              {(lost > 0 || owed > 0) && (
+                <div style={{ fontSize: 12, color: '#64748b' }}>
+                  {lost > 0 && <>Lost {aed(lost)}</>}
+                  {lost > 0 && owed > 0 && ' · '}
+                  {owed > 0 && <>Owed <span style={{ fontWeight: 700, color: '#dc2626' }}>{aed(owed)}</span></>}
+                </div>
+              )}
+              {taken > 0 && greyLine(<>{aed(taken)} taken from your wallet</>)}
+            </div>
+          );
+        }
+        const netted = Number(r.agencyNetted) || 0;
+        const fromWallet = Number(r.agencyTakenFromWallet) || 0;
+        const toDebt = Number(r.agencyRefundToDebt) || 0;
+        const walletLine = fromWallet > 0 && greyLine(<>{aed(fromWallet)} taken from your wallet</>);
+        if (r.grossRefunded > 0) {
+          return (
+            <div>
+              <span style={{ fontWeight: 700, color: '#0f172a' }}>{aed(r.grossRefunded)}</span>
+              {toDebt > 0 && greyLine(<>{aed(toDebt)} used for clawback debt</>)}
+              {netted > 0 && greyLine(<>{aed(netted)} kept for your reward</>)}
+              {walletLine}
+            </div>
+          );
+        }
+        let main = null;
+        if (!r.agencyPaid) main = <Typography.Text type="secondary" style={{ fontSize: 12 }}>Taken off your bill</Typography.Text>;
+        else if (netted > 0) main = <Typography.Text type="secondary" style={{ fontSize: 12 }}>Kept for your reward ({aed(netted)})</Typography.Text>;
+        if (!main && !walletLine) return <span style={{ color: '#94a3b8' }}>—</span>;
+        return <div>{main}{walletLine}</div>;
+      },
+    },
+  ];
+
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
         <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, color: '#0f172a' }}>Payouts to Admin</h2>
         <Button
           type="primary"
@@ -264,16 +384,17 @@ function AgencyPayouts() {
         </Button>
       </div>
 
-      <Row gutter={16} style={{ marginBottom: 20 }}>
+      <Row gutter={[16, 16]} style={{ marginBottom: 20 }}>
         {[
           { color: '#f59e0b', icon: <ClockCircleOutlined />, label: 'PENDING AMOUNT', value: aed(pendingTotal), sub: `${newLeads.length} unpaid · ${submittedLeads.length} submitted` },
           { color: '#22c55e', icon: <CheckCircleOutlined />, label: 'TOTAL PAID TO ADMIN', value: aed(paidTotal), sub: `${history.length} payout${history.length !== 1 ? 's' : ''} submitted` },
           { color: '#7C3AED', icon: <WalletOutlined />, label: 'BUCKET BALANCE', value: aed(bucketBalance), sub: 'Available as credit' },
           { color: '#06b6d4', icon: <TransactionOutlined />, label: 'NET OUTSTANDING', value: aed(Math.max(0, pendingTotal - bucketBalance)), sub: 'Pending minus bucket' },
         ].map((s) => (
-          <Col xs={24} sm={12} md={6} key={s.label}>
+          <Col xs={24} sm={12} xl={6} key={s.label}>
             <div
               style={{
+                height: '100%',
                 borderRadius: 14, border: '1px solid #edf0f7', borderTop: `3px solid ${s.color}`,
                 background: `linear-gradient(170deg, ${s.color}12 0%, #ffffff 45%, #f8faff 100%)`,
                 boxShadow: '0 4px 16px rgba(15,23,42,0.08)', padding: '18px 20px',
@@ -293,9 +414,20 @@ function AgencyPayouts() {
         ))}
       </Row>
 
+      <div className="leads-filter-bar" style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+        <Input
+          allowClear
+          placeholder="Search client, lead ID, phone, bank..."
+          prefix={<SearchOutlined />}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          style={{ width: 280, maxWidth: '100%', flexShrink: 1, borderRadius: 6 }}
+        />
+      </div>
+
       <Tabs
         activeKey={tab}
-        onChange={setTab}
+        onChange={changeTab}
         items={[
           {
             key: 'pending',
@@ -322,10 +454,10 @@ function AgencyPayouts() {
                     size="small"
                     rowKey="_id"
                     loading={loading}
-                    dataSource={newLeads}
+                    dataSource={shownNewLeads}
                     columns={pendingColumns}
                     scroll={{ x: 860 }}
-                    rowSelection={{ selectedRowKeys, onChange: setSelectedRowKeys }}
+                    rowSelection={{ selectedRowKeys, onChange: setSelectedRowKeys, preserveSelectedRowKeys: true }}
                     pagination={{ pageSize: 15, showSizeChanger: false }}
                     summary={(data) => {
                       const total = data.reduce((s, r) => s + (r.grossCommission || 0), 0);
@@ -361,7 +493,7 @@ function AgencyPayouts() {
                     size="small"
                     rowKey="_id"
                     loading={loading}
-                    dataSource={submittedLeads}
+                    dataSource={shownSubmittedLeads}
                     columns={pendingColumns}
                     scroll={{ x: 860 }}
                     pagination={{ pageSize: 15, showSizeChanger: false }}
@@ -392,7 +524,7 @@ function AgencyPayouts() {
                   size="small"
                   rowKey="_id"
                   loading={loading}
-                  dataSource={history}
+                  dataSource={shownHistory}
                   columns={historyColumns}
                   scroll={{ x: 860 }}
                   pagination={{ pageSize: 15, showSizeChanger: false }}
@@ -418,7 +550,7 @@ function AgencyPayouts() {
                 size="small"
                 rowKey="_id"
                 loading={loading}
-                dataSource={bucketRequests}
+                dataSource={shownBucketRequests}
                 scroll={{ x: 700 }}
                 pagination={{ pageSize: 15, showSizeChanger: false }}
                 columns={[
@@ -431,7 +563,12 @@ function AgencyPayouts() {
                     title: 'Amount',
                     dataIndex: 'amount',
                     align: 'right',
-                    render: (v) => <Typography.Text strong style={{ color: '#7C3AED' }}>{aed(v)}</Typography.Text>,
+                    render: (v, row) => (
+                      <div>
+                        <Typography.Text strong style={{ color: '#7C3AED' }}>{aed(v)}</Typography.Text>
+                        <ClawbackRepaidNote record={row} creditedAmount={row.status === 'approved' ? v : undefined} />
+                      </div>
+                    ),
                   },
                   {
                     title: 'Note',
@@ -462,6 +599,41 @@ function AgencyPayouts() {
               </div>
             ),
           },
+          ...(clawbacksAllowed ? [{
+            key: 'clawbacks',
+            label: <span><RollbackOutlined style={{ color: '#dc2626' }} /> Clawbacks ({clawbacks.length})</span>,
+            children: (
+              <>
+                {clawbackOwed > 0 && (
+                  <Alert
+                    type="error"
+                    showIcon
+                    style={{ marginBottom: 12, borderRadius: 10 }}
+                    title={<>You owe {aed(clawbackOwed)} from clawbacks. It will be taken from your wallet as money comes in.</>}
+                  />
+                )}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12, flexWrap: 'wrap' }}>
+                  <DatePicker.RangePicker value={clawbackRange} onChange={setClawbackRange} allowClear />
+                  <div style={{ borderRadius: 10, border: '1px solid #edf0f7', borderTop: '3px solid #0891b2', padding: '8px 14px' }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.8, color: '#94a3b8' }}>Total refunded to you</div>
+                    <div style={{ fontSize: 18, fontWeight: 700, color: '#1e293b', marginTop: 2 }}>{aed(shownClawbackRefund)}</div>
+                    <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>{shownClawbacks.length} clawback{shownClawbacks.length === 1 ? '' : 's'} in this list</div>
+                  </div>
+                </div>
+                <div style={{ border: '1px solid #e2e8f0', borderRadius: 10, overflow: 'hidden' }}>
+                  <Table
+                    size="small"
+                    rowKey="_id"
+                    loading={loading}
+                    dataSource={shownClawbacks}
+                    columns={clawbackColumns}
+                    locale={{ emptyText: 'No clawbacks' }}
+                    scroll={{ x: 'max-content' }}
+                  />
+                </div>
+              </>
+            ),
+          }] : []),
         ]}
       />
 

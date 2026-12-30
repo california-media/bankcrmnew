@@ -1,10 +1,10 @@
 import * as XLSX from 'xlsx';
 
-const HEADERS = [
+export const HEADERS = [
   'Lead No', 'Reference No', 'Lead Status', 'CPV Done', 'Activated', 'Spent Activation', 'Rejected',
   'Customer Name', 'Phone', 'Agent Email', 'Product Type', 'Bank', 'Product Name',
   'Monthly Salary', 'Email', 'Nationality', 'City', 'Visa Type', 'Company Name',
-  'Job Title', 'Experience (Yrs)', 'Loan Amount', 'Loan Type', 'Remarks',
+  'Job Title', 'Experience (Yrs)', 'Loan Amount', 'Loan Type', 'Remarks', 'Notes',
 ];
 
 const EXAMPLE_ROW = {
@@ -32,6 +32,7 @@ const EXAMPLE_ROW = {
   'Loan Amount': '',
   'Loan Type': '',
   Remarks: '',
+  Notes: '',
 };
 
 export default function downloadLeadImportTemplate() {

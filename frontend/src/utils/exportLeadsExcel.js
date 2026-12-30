@@ -1,5 +1,7 @@
 import * as XLSX from 'xlsx';
 import dayjs from 'dayjs';
+import { CLAWED_BACK } from './leadViews';
+import { isClawedBack } from './leadClawback';
 
 const fmtDate = (d) => (d ? dayjs(d).format('DD MMM YYYY') : '');
 
@@ -27,7 +29,10 @@ export default function exportLeadsToExcel(leads, { includeAgency = false } = {}
       'Spent Activation': lead.spendDone ? 'Yes' : 'No',
       'Disbursed': lead.status === 'disbursed' ? 'Yes' : 'No',
       'Rejected': lead.status === 'rejected' ? 'Yes' : 'No',
-      'Commission Status': lead.commissionStatus || '',
+      'Commission Status': lead.commissionStatus === CLAWED_BACK.key ? CLAWED_BACK.label : lead.commissionStatus || '',
+      // Blank unless the lead was clawed back.
+      'Clawed Back On': isClawedBack(lead) ? fmtDate(lead.clawedBackAt) : '',
+      'Clawback Reason': isClawedBack(lead) ? lead.clawbackReason || '' : '',
       Remarks: lead.remarks || '',
       Agent: lead.agent?.name || lead.agent?.email || '',
     };

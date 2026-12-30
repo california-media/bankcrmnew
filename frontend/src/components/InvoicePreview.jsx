@@ -44,7 +44,7 @@ const boxStyle = { border: `1px solid ${BORDER}`, borderRadius: 2, overflow: 'hi
 const twoColStyle = { display: 'grid', gridTemplateColumns: '300fr 195fr' };
 const headerBarStyle = { background: NAVY, color: '#fff', fontWeight: 700, fontSize: 11, padding: '5px 10px' };
 const bodyPadStyle = { padding: '10px' };
-const lineStyle = { fontSize: 11.5, color: TEXT_DARK, marginBottom: 4, lineHeight: 1.5 };
+const lineStyle = { fontSize: 11.5, color: TEXT_DARK, marginBottom: 4, lineHeight: 1.5, overflowWrap: 'anywhere' };
 
 function InvoicePreview({ invoice }) {
   if (!invoice) return null;
@@ -74,7 +74,7 @@ function InvoicePreview({ invoice }) {
   const tdStyle = { padding: '9px 10px', fontSize: 11.5, color: TEXT_DARK, borderBottom: `1px solid ${BORDER}`, verticalAlign: 'top', overflowWrap: 'anywhere', wordBreak: 'break-word' };
 
   return (
-    <div style={{ background: '#fff', padding: '32px 36px', fontFamily: 'inherit' }}>
+    <div style={{ background: '#fff', padding: '32px 36px', fontFamily: 'inherit', minWidth: 640 }}>
       {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 22 }}>
         <div>

@@ -218,6 +218,14 @@ function AgentSettings() {
           onFinish={saveProfile}
           requiredMark={false}
         >
+          {/* UAE PASS titleEN (Mr, Ms…), read-only and not sent on save; "—" when UAE PASS gave none (2026-12-15). */}
+          <Row gutter={16}>
+            <Col xs={24} sm={12}>
+              <Form.Item label="Title">
+                <Input value={profile?.uaepassTitle || '—'} disabled />
+              </Form.Item>
+            </Col>
+          </Row>
           <Row gutter={16}>
             <Col xs={24} sm={12}>
               <Form.Item name="name" label="Full Name" rules={[{ required: true, message: 'Name required' }]}>

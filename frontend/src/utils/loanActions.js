@@ -38,6 +38,13 @@ export const ACTION_LABELS = {
   'savings-fund-credited': 'Fund Credited',
 };
 
+/** A step in the status history ("sme_buyout_ll_done") in words: its button's name, else the key itself. */
+export const stepLabel = (status) => {
+  const words = String(status || '').split('_').filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
+  const name = /_done$/.test(status || '') && ACTION_LABELS[status.replace(/_done$/, '').replaceAll('_', '-')];
+  return name ? `${name} Done` : words;
+};
+
 // Full ordered milestone list per loanType, used to render done/pending
 // status pills (independent of what's actionable right now).
 export const LOAN_MILESTONES = {

@@ -32,7 +32,7 @@ function NoticeBanner() {
           }}
         >
           <NotificationOutlined style={{ color: '#7C3AED', fontSize: 16, marginTop: 2, flexShrink: 0 }} />
-          <div>
+          <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
             <div style={{ fontWeight: 600, fontSize: 14, color: '#4c1d95', marginBottom: n.message ? 3 : 0 }}>
               {n.title}
             </div>

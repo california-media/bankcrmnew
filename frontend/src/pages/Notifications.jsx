@@ -1,12 +1,14 @@
 import { Empty } from 'antd';
 import {
   BellOutlined, PlusCircleOutlined, CheckCircleOutlined,
-  UserAddOutlined, SyncOutlined, MessageOutlined, DollarOutlined,
+  UserAddOutlined, SyncOutlined, MessageOutlined, DollarOutlined, RollbackOutlined,
+  NotificationOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import { useNotificationsContext } from '../contexts/NotificationsContext';
 import { withDirham } from '../utils/dirham';
+import { cleanBody } from '../utils/notificationBody';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 
@@ -19,6 +21,8 @@ const TYPE_ICONS = {
   employee_status_updated: <SyncOutlined />,
   note_added:              <MessageOutlined />,
   commission_payable:      <DollarOutlined />,
+  reward_clawed_back:      <RollbackOutlined />,
+  announcement:            <NotificationOutlined />,
 };
 
 const TYPE_COLORS = {
@@ -28,6 +32,8 @@ const TYPE_COLORS = {
   employee_status_updated: '#0891b2',
   note_added:              '#d97706',
   commission_payable:      '#16a34a',
+  reward_clawed_back:      '#dc2626',
+  announcement:            '#7C3AED',
 };
 
 const TITLE_REMAP = {
@@ -35,19 +41,6 @@ const TITLE_REMAP = {
   'Lead Approved':      'Application Approved',
   'Lead Disbursed':     'Application Disbursed',
   'Lead Rejected':      'Application Rejected',
-};
-
-const cleanBody = (body = '', type) => {
-  if (type === 'note_added') {
-    return body.replace(/\s*—\s*".*$/, '').trim();
-  }
-  if (type === 'status_changed') {
-    return body.replace(/\s*moved to\s+\S+.*$/i, '').replace(/\s*—\s*$/, '').trim();
-  }
-  if (type === 'lead_created') {
-    return body.replace(/\s+submitted\s+by\s+[\w\s]+$/i, '').replace(/\s+submitted$/i, '').trim();
-  }
-  return body.replace(/\s+by\s+[\w\s]+[:.]?\s*/gi, ' ').replace(/\s{2,}/g, ' ').trim();
 };
 
 export default function Notifications() {
@@ -70,7 +63,7 @@ export default function Notifications() {
 
       {/* Live activity header row */}
       <div style={{
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12,
         padding: '14px 20px', borderBottom: '1px solid #e2e8f0',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>

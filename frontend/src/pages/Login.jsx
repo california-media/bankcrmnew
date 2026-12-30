@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Form, Input, Button, Alert } from 'antd';
+import { Form, Input, Button, Alert, Grid } from 'antd';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { login, clearError } from '../store/slices/authSlice';
@@ -67,6 +67,8 @@ function Login() {
   const [searchParams] = useSearchParams();
   const { user, status, error } = useSelector((s) => s.auth);
   const [form] = Form.useForm();
+  const screens = Grid.useBreakpoint();
+  const isPhone = !screens.sm;
   const [activeStep, setActiveStep] = useState(0);
   const [fade, setFade] = useState(true);
   const [uaepassError, setUaepassError] = useState(null);
@@ -112,7 +114,7 @@ function Login() {
           <div style={{
             background: '#fff', borderRadius: 20,
             border: '1px solid #E8E8EE', borderTop: '3px solid #7C3AED',
-            padding: '36px 36px 28px',
+            padding: isPhone ? '28px 20px 24px' : '36px 36px 28px',
             boxShadow: '0 4px 32px rgba(124,58,237,0.07), 0 1px 4px rgba(11,15,30,0.04)',
           }}>
             <h2 style={{ fontSize: 22, fontWeight: 700, color: '#0B0F1E', margin: '0 0 4px', letterSpacing: '-0.025em' }}>
@@ -193,6 +195,9 @@ function Login() {
                   cursor: not-allowed;
                   box-shadow: none;
                 }
+                @media (max-width: 575px) {
+                  .uaepass-btn { min-width: 0; padding: 10px 12px; }
+                }
               `}</style>
               <div style={{ display:'flex', justifyContent:'center' }}>
               <button
@@ -208,7 +213,7 @@ function Login() {
               
               </div>
                <div style={{ display:'flex', justifyContent:'center', marginTop:5 }}>
-                <p style={{ textAlign:'center', fontSize:15, color:'#78849E', margin:'5px 0 0', minWidth:300, textAlign:'center', fontFamily:"sf-pro-medium" }}>
+                <p style={{ textAlign:'center', fontSize:15, color:'#78849E', margin:'5px 0 0', minWidth:'min(300px, 100%)', textAlign:'center', fontFamily:"sf-pro-medium" }}>
                   {/* Instant verification using your Emirates ID */}
                   A single trusted digital identity for all citizens, residents, and visitors.
                 </p>

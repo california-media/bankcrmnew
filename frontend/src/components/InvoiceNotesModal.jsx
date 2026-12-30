@@ -34,7 +34,7 @@ function InvoiceNotesModal({ invoice, open, onClose, canWrite, onUpdated }) {
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No notes yet" />
         ) : comments.map((c) => (
           <div key={c._id || c.createdAt} style={{ padding: '8px 10px', marginBottom: 8, borderRadius: 8, background: c.authorRole === 'admin' ? '#f5f3ff' : '#f8fafc', border: '1px solid #e2e8f0' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginBottom: 4 }}>
               <Typography.Text strong style={{ fontSize: 12 }}>{c.authorName}</Typography.Text>
               <Tag color={c.authorRole === 'admin' ? 'purple' : 'blue'} style={{ margin: 0, fontSize: 10 }}>{c.authorRole === 'admin' ? 'Admin' : 'Agency'}</Tag>
               <Typography.Text type="secondary" style={{ fontSize: 11, marginLeft: 'auto' }}>{new Date(c.createdAt).toLocaleString()}</Typography.Text>

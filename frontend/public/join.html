@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex" />
+  <title>Join me on MySilah</title>
+  <meta name="description" content="Refer clients to UAE banks and earn rewards." />
+  <meta property="og:title" content="Join me on MySilah" />
+  <meta property="og:description" content="Refer clients to UAE banks and earn rewards." />
+  <meta property="og:image" content="https://app.mysilah.ae/logo.png" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="MySilah" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="Join me on MySilah" />
+  <meta name="twitter:description" content="Refer clients to UAE banks and earn rewards." />
+  <meta name="twitter:image" content="https://app.mysilah.ae/logo.png" />
+  <link rel="icon" href="/favicon.svg" />
+  <!--
+    Agent invite link landing page: app.mysilah.ae/join/<CODE> (rewritten here by .htaccess).
+    When the app is installed, iOS universal links / Android App Links open it before this page loads.
+    Otherwise this page reports the tap to the API (so the app's first launch can find the code), then sends the
+    phone to its store, or anything else to the website sign-up with the code filled in.
+  -->
+  <style>
+    :root { --ink: #14163a; --muted: #5c6080; --brand: #3d41b8; --bg: #f4f5fb; --card: #ffffff; --line: #e3e5f2; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px 16px;
+      background: var(--bg); color: var(--ink); font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    main { width: 100%; max-width: 380px; background: var(--card); border: 1px solid var(--line); border-radius: 20px;
+      padding: 28px 22px; text-align: center; box-shadow: 0 10px 30px rgba(20, 22, 58, .08); }
+    img { width: 72px; height: 72px; object-fit: contain; }
+    h1 { font-size: 22px; margin: 14px 0 4px; }
+    p { margin: 0; color: var(--muted); font-size: 14px; }
+    .code { margin: 18px 0 20px; padding: 12px; border-radius: 14px; background: #eef0ff; }
+    .code span { display: block; font-size: 12px; color: var(--muted); }
+    .code strong { display: block; font-size: 24px; letter-spacing: .08em; color: var(--brand); }
+    a.btn { display: block; margin-top: 10px; padding: 13px 16px; border-radius: 12px; font-weight: 600; text-decoration: none;
+      background: var(--brand); color: #fff; }
+    a.btn.alt { background: #fff; color: var(--brand); border: 1px solid var(--line); }
+    [hidden] { display: none !important; }
+    #wait { margin-top: 16px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <main>
+    <img src="/logo.png" alt="MySilah" />
+    <h1>Join me on MySilah</h1>
+    <p>Refer clients to UAE banks and earn rewards.</p>
+    <div class="code" id="codeBox" hidden>
+      <span>Your invite code</span>
+      <strong id="code"></strong>
+    </div>
+    <p id="wait">Opening…</p>
+    <div id="buttons" hidden>
+      <a class="btn" id="ios" hidden>Download on the App Store</a>
+      <a class="btn" id="android" hidden>Get it on Google Play</a>
+      <a class="btn alt" id="web">Sign up on the website</a>
+    </div>
+  </main>
+  <script>
+    (function () {
+      var CODE_RE = /^[A-Z0-9]{4,16}$/;
+      var params = new URLSearchParams(location.search);
+      var fromPath = (location.pathname.match(/^\/join\/([^/?#]+)/) || [])[1];
+      var code = decodeURIComponent(fromPath || params.get('code') || '').trim().toUpperCase();
+      if (!CODE_RE.test(code)) code = '';
+      // Local testing only: ?api= overrides the API on localhost.
+      var api = 'https://api.mysilah.ae/api';
+      if (location.hostname === 'localhost' && params.get('api')) api = params.get('api');
+
+      var ua = navigator.userAgent || '';
+      var isIos = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+      var isAndroid = !isIos && /Android/.test(ua);
+      var platform = isIos ? 'ios' : isAndroid ? 'android' : 'other';
+      var osVersion = null;
+      var m = isIos ? ua.match(/OS (\d+)_(\d+)/) : isAndroid ? ua.match(/Android (\d+(\.\d+)*)/) : null;
+      if (m) osVersion = isIos ? m[1] + '.' + m[2] : m[1];
+
+      var signup = '/register' + (code ? '?ref=' + encodeURIComponent(code) : '');
+      var withReferrer = function (url) {
+        return url + (url.indexOf('?') === -1 ? '?' : '&') + 'referrer=' + encodeURIComponent('invite_code=' + code);
+      };
+
+      function showFallback(urls) {
+        document.getElementById('wait').hidden = true;
+        if (code) {
+          document.getElementById('code').textContent = code;
+          document.getElementById('codeBox').hidden = false;
+        }
+        document.getElementById('web').href = signup;
+        if (urls && urls.iosStoreUrl) { var i = document.getElementById('ios'); i.href = urls.iosStoreUrl; i.hidden = false; }
+        if (urls && urls.androidStoreUrl) { var a = document.getElementById('android'); a.href = withReferrer(urls.androidStoreUrl); a.hidden = false; }
+        document.getElementById('buttons').hidden = false;
+      }
+
+      function go(urls) {
+        if (!code) return showFallback(urls);
+        if (isIos && urls.iosStoreUrl) return location.replace(urls.iosStoreUrl);
+        if (isAndroid && urls.androidStoreUrl) return location.replace(withReferrer(urls.androidStoreUrl));
+        location.replace(signup);
+        // If the redirect is blocked, the page still offers every way forward.
+        setTimeout(function () { showFallback(urls); }, 1500);
+      }
+
+      // A malformed link: phones get the page (store buttons unknown), anything else the website sign-up.
+      if (!code) {
+        if (platform === 'other') return location.replace(signup);
+        return showFallback(null);
+      }
+      // The tap is always saved: the request is never cancelled and survives leaving the page (keepalive).
+      // If the answer is slow (cold phone network), the page stops waiting after 3 s and offers the buttons.
+      var decided = false;
+      function decide(fn) {
+        return function (x) {
+          if (decided) return;
+          decided = true;
+          clearTimeout(timer);
+          fn(x);
+        };
+      }
+      // No answer: phones get the page (store buttons unknown), anything else the website sign-up.
+      var noAnswer = decide(function () {
+        if (platform === 'other') location.replace(signup); else showFallback(null);
+      });
+      var timer = setTimeout(noAnswer, 3000);
+      var tz = null;
+      try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (e) { /* older browsers */ }
+      // Chrome freezes the Android version in its user agent ("Android 10"): ask for the real one when offered.
+      var realVersion = (isAndroid && navigator.userAgentData && navigator.userAgentData.getHighEntropyValues)
+        ? navigator.userAgentData.getHighEntropyValues(['platformVersion'])
+          .then(function (v) { return v && v.platformVersion ? v.platformVersion : osVersion; })
+          .catch(function () { return osVersion; })
+        : Promise.resolve(osVersion);
+      realVersion.then(function (version) { return fetch(api + '/public/invite-clicks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: code, platform: platform, osVersion: version,
+          screenW: screen.width, screenH: screen.height, pixelRatio: window.devicePixelRatio || null, timezone: tz,
+        }),
+        keepalive: true,
+      }); })
+        .then(function (r) { return r.ok ? r.json() : {}; })
+        .then(decide(function (urls) { go(urls || {}); }))
+        .catch(noAnswer);
+    })();
+  </script>
+</body>
+</html>

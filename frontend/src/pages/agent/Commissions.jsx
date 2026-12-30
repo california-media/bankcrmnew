@@ -1,16 +1,23 @@
 import { useEffect, useState, useMemo } from 'react';
-import { Card, Row, Col, Typography, Table, Tag, Empty, Skeleton, Space, Tabs, Statistic } from 'antd';
-import { CheckCircleOutlined, ClockCircleOutlined, RiseOutlined, DollarOutlined, LockOutlined } from '@ant-design/icons';
+import { Card, Row, Col, Typography, Table, Tag, Empty, Skeleton, Space, Tabs, Statistic, Grid, Input, Alert } from 'antd';
+import { CheckCircleOutlined, ClockCircleOutlined, RiseOutlined, DollarOutlined, LockOutlined, SearchOutlined, RollbackOutlined } from '@ant-design/icons';
 import { useSearchParams } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import api from '../../api/client';
 import { aed } from '../../utils/dirham';
+import { matchesSearch } from '../../utils/search';
+import { agentPaidRows } from '../../utils/clawbackViews';
+import { overrideStatusTag } from '../../utils/clawback';
+import SlabBonus from '../../components/SlabBonus';
 
-const productLabels = { credit_card: 'Credit Card', loan: 'Loan' };
+const productLabels = { credit_card: 'Credit Card', loan: 'Loan', account: 'Account' };
 
-// Super agent only: commission (SA Differ) earned from sub-agents' leads.
-// Shows only the super agent's own amount, never the sub-agent's commission.
-function SuperAgentEarnings() {
+const Deducted = ({ amount }) => (amount > 0 ? <div style={{ fontSize: 11, color: '#dc2626' }}>{aed(amount)} clawback deducted</div> : null);
+const TakenBack = ({ amount }) => (amount > 0 ? <div style={{ fontSize: 11, color: '#dc2626' }}>{aed(amount)} taken back</div> : null);
+
+// Super agent or small agency: what it earns from its agents' leads (SA Differ, or
+// the agency's share). Shows only its own amount, never the agent's commission.
+function SuperAgentEarnings({ isSmallAgency }) {
   const [data, setData] = useState(null);
   useEffect(() => {
     api.get('/super-agent/earnings').then((r) => setData(r.data)).catch(() => setData({ pending: 0, paid: 0, total: 0, leads: [] }));
@@ -19,14 +26,14 @@ function SuperAgentEarnings() {
   const cards = [
     { label: 'Pending Commission', value: data?.pending, color: '#f59e0b', icon: <ClockCircleOutlined />, sub: 'Waiting for MySilah to pay' },
     { label: 'Paid Commission', value: data?.paid, color: '#16a34a', icon: <CheckCircleOutlined />, sub: 'Already paid to you' },
-    { label: 'Total Earned', value: data?.total, color: '#7c3aed', icon: <DollarOutlined />, sub: `From ${data?.leads?.length || 0} sub-agent lead${data?.leads?.length === 1 ? '' : 's'}` },
+    { label: 'Total Earned', value: data?.total, color: '#7c3aed', icon: <DollarOutlined />, sub: `From ${data?.leads?.length || 0} ${isSmallAgency ? 'agent' : 'sub-agent'} lead${data?.leads?.length === 1 ? '' : 's'}` },
   ];
 
   return (
     <div style={{ marginBottom: 28 }}>
       <div style={{ marginBottom: 12 }}>
-        <Typography.Title level={5} style={{ margin: 0, fontWeight: 600 }}>Sub-Agent Commission</Typography.Title>
-        <Typography.Text type="secondary" style={{ fontSize: 13 }}>What you earn when your sub-agents' leads are approved.</Typography.Text>
+        <Typography.Title level={5} style={{ margin: 0, fontWeight: 600 }}>{isSmallAgency ? 'Commission from Your Agents' : 'Sub-Agent Commission'}</Typography.Title>
+        <Typography.Text type="secondary" style={{ fontSize: 13 }}>What you earn when your {isSmallAgency ? 'agents' : 'sub-agents'}' leads are approved.</Typography.Text>
       </div>
 
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
@@ -55,21 +62,23 @@ function SuperAgentEarnings() {
       <div style={{ background: '#fff', borderRadius: 12, border: '1px solid #e2e8f0', overflow: 'hidden' }}>
         <Table
           size="small" rowKey="_id" loading={!data} dataSource={data?.leads || []} pagination={{ pageSize: 5, size: 'small', hideOnSinglePage: true }}
-          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No commission from sub-agents yet" /> }}
+          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`No commission from ${isSmallAgency ? 'your agents' : 'sub-agents'} yet`} /> }}
           scroll={{ x: 'max-content' }}
           columns={[
             { title: 'Reference', dataIndex: 'leadNumber', render: (v) => <Typography.Text type="secondary" style={{ fontFamily: 'monospace' }}>{v || '—'}</Typography.Text> },
             { title: 'Client', dataIndex: 'customerName', render: (v) => <span style={{ fontWeight: 600 }}>{v}</span> },
-            { title: 'Sub-Agent', render: (_, r) => r.agent?.name || '—' },
+            { title: isSmallAgency ? 'Agent' : 'Sub-Agent', render: (_, r) => r.agent?.name || '—' },
             { title: 'Product', render: (_, r) => r.product?.name || productLabels[r.productType] || '—' },
             { title: 'Bank', render: (_, r) => r.bank?.name || '—' },
             { title: 'Lead Status', dataIndex: 'status', render: (v) => <Tag style={{ textTransform: 'capitalize' }}>{(v || '').replace(/_/g, ' ')}</Tag> },
-            { title: 'Your Commission', align: 'right', render: (_, r) => <span style={{ fontWeight: 700, color: r.amount > 0 ? '#7C3AED' : '#94a3b8' }}>{aed(r.amount)}</span> },
+            { title: 'Your Commission', align: 'right', render: (_, r) => <div><span style={{ fontWeight: 700, color: r.amount > 0 ? '#7C3AED' : '#94a3b8' }}>{aed(r.amount)}</span><Deducted amount={r.clawbackDeducted} /><TakenBack amount={r.takenBack} /></div> },
             {
               title: 'Payout',
-              render: (_, r) => (r.paymentStatus === 'none'
-                ? <Tag>No commission</Tag>
-                : <Tag color={r.paymentStatus === 'paid' ? 'green' : 'gold'}>{r.paymentStatus === 'paid' ? 'Paid' : 'Pending'}</Tag>),
+              render: (_, r) => {
+                if (r.paymentStatus === 'none') return <Tag>No commission</Tag>;
+                const { color, label } = overrideStatusTag(r.paymentStatus);
+                return <Tag color={color}>{label}</Tag>;
+              },
             },
           ]}
         />
@@ -80,32 +89,35 @@ function SuperAgentEarnings() {
 
 function Commissions() {
   const { user } = useSelector((s) => s.auth);
+  const isSmallAgency = !!user?.isSmallAgency;
+  const screens = Grid.useBreakpoint();
+  const isMobile = !screens.md;
   const [searchParams] = useSearchParams();
   const [ledger, setLedger] = useState(null);
   const [bonuses, setBonuses] = useState([]);
+  const [search, setSearch] = useState('');
 
   useEffect(() => {
     api.get('/leads/ledger').then((res) => setLedger(res.data));
-    api.get('/volume-bonuses').then((res) => setBonuses(res.data));
-  }, []);
+    // A small agency has its own slab bonus instead.
+    if (!isSmallAgency) api.get('/volume-bonuses').then((res) => setBonuses(res.data));
+  }, [isSmallAgency]);
 
   const paidLeads = (ledger?.leads || []).filter((l) => l.commissionStatus === 'paid');
   const payableLeads = (ledger?.leads || []).filter((l) => l.commissionStatus === 'payable');
   const pendingLeads = (ledger?.leads || []).filter((l) => l.commissionStatus === 'pending');
   const heldLeads = (ledger?.leads || []).filter((l) => l.holdAmount > 0 && !l.holdReleased && l.productType === 'credit_card');
 
-  const paidRows = useMemo(() => {
-    const rows = [];
-    paidLeads.forEach((l) => {
-      const holdAmt = l.holdAmount || 0;
-      const stillHeld = holdAmt > 0 && !l.holdReleased;
-      rows.push({ ...l, _rowKey: `${l._id}_pay`, _type: 'payout', _amount: (l.commission || 0) - holdAmt, _date: l.commissionPaidAt });
-      if (holdAmt > 0 && l.holdReleased) {
-        rows.push({ ...l, _rowKey: `${l._id}_hold`, _type: 'hold_release', _amount: holdAmt, _date: l.holdReleasedAt });
-      }
-    });
-    return rows.sort((a, b) => new Date(b._date || 0) - new Date(a._date || 0));
-  }, [paidLeads]);
+  const paidRows = useMemo(() => agentPaidRows(paidLeads), [paidLeads]);
+  const clawbacks = ledger?.clawbacks || [];
+
+  // Search only narrows the tables; stat cards and tab counts stay on full totals.
+  const leadMatches = (l) => matchesSearch(search, l.customerName, l.leadNumber, l.bank?.name, productLabels[l.productType]);
+  const shownPaidRows = paidRows.filter(leadMatches);
+  const shownPayableLeads = payableLeads.filter(leadMatches);
+  const shownPendingLeads = pendingLeads.filter(leadMatches);
+  const shownHeldLeads = heldLeads.filter(leadMatches);
+  const shownClawbacks = clawbacks.filter((c) => matchesSearch(search, c.customerName, c.leadNumber, c.reason));
 
   const paidColumns = [
     {
@@ -126,9 +138,13 @@ function Commissions() {
       title: 'Amount',
       align: 'right',
       render: (_, row) => (
-        <span style={{ color: row._type === 'hold_release' ? '#7c3aed' : '#16a34a', fontWeight: 700 }}>
-          {aed(row._amount)}
-        </span>
+        <div>
+          <span style={{ color: row._type === 'hold_release' ? '#7c3aed' : '#16a34a', fontWeight: 700 }}>
+            {aed(row._amount)}
+          </span>
+          <Deducted amount={row._clawbackDeducted} />
+          {row._type === 'payout' && <TakenBack amount={row.commissionTakenBack} />}
+        </div>
       ),
     },
     {
@@ -175,7 +191,7 @@ function Commissions() {
     },
     {
       title: 'Status',
-      render: () => <Tag color="gold">Pending approval</Tag>,
+      render: () => <Tag color="gold">Pending</Tag>,
     },
   ];
 
@@ -210,7 +226,7 @@ function Commissions() {
         <Typography.Text type="secondary">Track your payouts, pending settlements, and expected earnings.</Typography.Text>
       </div>
 
-      {user?.isSuperAgent && <SuperAgentEarnings />}
+      {user?.isSuperAgent && <SuperAgentEarnings isSmallAgency={isSmallAgency} />}
 
       <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
         <Col xs={24} sm={12} lg={6}>
@@ -267,7 +283,9 @@ function Commissions() {
         </Col>
       </Row>
 
-      {ledger?.monthlyBonus?.amount > 0 && (
+      {isSmallAgency && <SlabBonus />}
+
+      {!isSmallAgency && ledger?.monthlyBonus?.amount > 0 && (
         <div
           style={{
             marginBottom: 20,
@@ -289,7 +307,27 @@ function Commissions() {
         </div>
       )}
 
-      <div style={{ background: '#fff', borderRadius: 12, border: '1px solid #e2e8f0', padding: '0 24px 24px' }}>
+      {ledger?.clawbackDue > 0 && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: 12, borderRadius: 10 }}
+          message={<>You owe {aed(ledger.clawbackDue)}. It is taken from your next payouts. The Clawbacks tab shows why.</>}
+        />
+      )}
+
+      <div className="leads-filter-bar" style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+        <Input
+          allowClear
+          placeholder="Search client, reference, bank..."
+          prefix={<SearchOutlined />}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          style={{ width: 280, maxWidth: '100%', flexShrink: 1, borderRadius: 6 }}
+        />
+      </div>
+
+      <div style={{ background: '#fff', borderRadius: 12, border: '1px solid #e2e8f0', padding: isMobile ? '0 12px 12px' : '0 24px 24px' }}>
         <Tabs
           defaultActiveKey={searchParams.get('tab') || 'paid'}
           style={{ marginTop: 0 }}
@@ -306,7 +344,7 @@ function Commissions() {
                 <Table
                   size="small"
                   rowKey="_rowKey"
-                  dataSource={paidRows}
+                  dataSource={shownPaidRows}
                   columns={paidColumns}
                   scroll={{ x: 'max-content' }}
                   pagination={{ pageSize: 10 }}
@@ -326,7 +364,7 @@ function Commissions() {
                 <Table
                   size="small"
                   rowKey="_id"
-                  dataSource={payableLeads}
+                  dataSource={shownPayableLeads}
                   columns={pendingPayoutColumns}
                   scroll={{ x: 'max-content' }}
                   pagination={{ pageSize: 10 }}
@@ -346,7 +384,7 @@ function Commissions() {
                 <Table
                   size="small"
                   rowKey="_id"
-                  dataSource={pendingLeads}
+                  dataSource={shownPendingLeads}
                   columns={expectedPayoutColumns}
                   scroll={{ x: 'max-content' }}
                   pagination={{ pageSize: 10 }}
@@ -366,7 +404,7 @@ function Commissions() {
                 <Table
                   size="small"
                   rowKey="_id"
-                  dataSource={heldLeads}
+                  dataSource={shownHeldLeads}
                   columns={[
                     { title: 'Reference', dataIndex: 'leadNumber', render: (v) => <Typography.Text type="secondary" style={{ fontFamily: 'monospace' }}>{v || '—'}</Typography.Text> },
                     { title: 'Client', dataIndex: 'customerName', render: (v) => <span style={{ fontWeight: 600 }}>{v}</span> },
@@ -393,12 +431,38 @@ function Commissions() {
                 />
               ),
             }] : []),
+            ...(clawbacks.length > 0 ? [{
+              key: 'clawbacks',
+              label: (
+                <span>
+                  <RollbackOutlined style={{ color: '#dc2626', marginRight: 6 }} />
+                  Clawbacks ({clawbacks.length})
+                </span>
+              ),
+              children: (
+                <Table
+                  size="small"
+                  rowKey="_id"
+                  dataSource={shownClawbacks}
+                  columns={[
+                    { title: 'Reference', dataIndex: 'leadNumber', render: (v) => <Typography.Text type="secondary" style={{ fontFamily: 'monospace' }}>{v || '—'}</Typography.Text> },
+                    { title: 'Client', dataIndex: 'customerName', render: (v) => <span style={{ fontWeight: 600 }}>{v}</span> },
+                    { title: 'Reason', dataIndex: 'reason', render: (v) => <div style={{ maxWidth: 260, whiteSpace: 'normal', wordBreak: 'break-word' }}>{v || '—'}</div> },
+                    { title: 'Amount', dataIndex: 'amount', align: 'right', render: (v) => <span style={{ fontWeight: 700, color: '#dc2626' }}>−{aed(v)}</span> },
+                    { title: 'Date', dataIndex: 'createdAt', render: (d) => d ? new Date(d).toLocaleDateString() : '—' },
+                  ]}
+                  scroll={{ x: 'max-content' }}
+                  pagination={{ pageSize: 10 }}
+                  locale={{ emptyText: <Empty description="No clawbacks" /> }}
+                />
+              ),
+            }] : []),
           ]}
         />
       </div>
 
-      {bonuses.filter((b) => b.active).length > 0 && (
-        <div style={{ background: '#fff', borderRadius: 12, border: '1px solid #e2e8f0', padding: '16px 24px', marginTop: 16 }}>
+      {!isSmallAgency && bonuses.filter((b) => b.active).length > 0 && (
+        <div style={{ background: '#fff', borderRadius: 12, border: '1px solid #e2e8f0', padding: isMobile ? '12px' : '16px 24px', marginTop: 16 }}>
           <Typography.Text strong style={{ fontSize: 13, display: 'block', marginBottom: 12 }}>
             <DollarOutlined style={{ marginRight: 6, color: '#7C3AED' }} />Volume Bonuses
           </Typography.Text>

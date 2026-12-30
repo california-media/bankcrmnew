@@ -298,7 +298,7 @@ export default function AdminBlog() {
       dataIndex: 'title',
       render: (text, row) => (
         <div>
-          <div style={{ fontWeight: 500 }}>{text}</div>
+          <div onClick={() => openEdit(row)} style={{ fontWeight: 500, cursor: 'pointer' }}>{text}</div>
           {row.slug && <div style={{ fontSize: 11, color: '#94a3b8', fontFamily: 'monospace' }}>{row.slug}</div>}
         </div>
       ),
@@ -377,6 +377,7 @@ export default function AdminBlog() {
         loading={loading}
         pagination={{ pageSize: 20, showSizeChanger: false }}
         size="middle"
+        scroll={{ x: 800 }}
       />
 
       {/* ── Category Management Modal ── */}
@@ -388,13 +389,13 @@ export default function AdminBlog() {
         width={480}
       >
         {/* Add / Edit row */}
-        <div style={{ display: 'flex', gap: 8, marginBottom: 12, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 8, marginBottom: 12, alignItems: 'center', flexWrap: 'wrap' }}>
           <Input
             placeholder="Category name"
             value={catName}
             onChange={(e) => setCatName(e.target.value)}
             onPressEnter={editingCat ? updateCategory : addCategory}
-            style={{ flex: 1 }}
+            style={{ flex: 1, minWidth: 160 }}
           />
           <Select
             value={catColor}
@@ -593,7 +594,7 @@ export default function AdminBlog() {
           </Form.Item>
 
           {/* Cover Image */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 16 }}>
             <Form.Item label="Cover Image" tooltip="Shown on blog listing cards">
               <Upload
                 listType="picture-card"
@@ -678,6 +679,7 @@ export default function AdminBlog() {
             rules={[{ required: true, message: 'Category required' }]}
           >
             <Select
+              showSearch optionFilterProp="label"
               options={categoryOptions}
               placeholder={categories.length ? 'Select category' : 'Add categories first →'}
               notFoundContent={
@@ -711,7 +713,7 @@ export default function AdminBlog() {
               <Input placeholder="e.g. How to Close More Referrals in UAE | MySilah" maxLength={100} showCount />
             </Form.Item>
             <Form.Item name="metaDescription" label="Meta Description" style={{ marginBottom: 10 }} extra="Shown in Google search snippets. 150–160 chars ideal.">
-              <TextArea rows={2} placeholder="A brief description for search engines…" maxLength={200} showCount style={{ resize: 'none' }} />
+              <TextArea rows={2} placeholder="A brief description for search engines…" maxLength={200} showCount style={{ resize: 'none', marginBottom: isMobile ? 22 : 0 }} />
             </Form.Item>
             <Form.Item name="coverImageAlt" label="Cover Image Alt Tag" style={{ marginBottom: 0 }} extra="Describes the cover image for screen readers and Google Images.">
               <Input placeholder="e.g. UAE credit card referral agent reviewing applications" maxLength={150} />

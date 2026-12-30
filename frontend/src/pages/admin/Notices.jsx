@@ -116,6 +116,7 @@ export default function Notices() {
       dataIndex: 'title',
       key: 'title',
       width: 180,
+      render: (v, record) => <span onClick={() => openEdit(record)} style={{ cursor: 'pointer' }}>{v}</span>,
     },
     {
       title: 'Message',
@@ -184,7 +185,7 @@ export default function Notices() {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 20 }}>
         <Title level={4} style={{ margin: 0 }}>Notices</Title>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
           New Notice
@@ -223,7 +224,7 @@ export default function Notices() {
             label="Target Roles"
             rules={[{ required: true, type: 'array', min: 1, message: 'Select at least one role' }]}
           >
-            <Select mode="multiple" options={ROLE_OPTIONS} placeholder="Select roles" />
+            <Select optionFilterProp="label" mode="multiple" options={ROLE_OPTIONS} placeholder="Select roles" />
           </Form.Item>
 
           <Form.Item

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Typography, Spin, Input, Grid } from 'antd';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Typography, Spin, Input, Grid, Pagination } from 'antd';
 
 const { useBreakpoint } = Grid;
 import {
@@ -9,6 +9,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import api from '../../api/client';
+import { productNameOf } from '../../utils/productTypes';
 
 const API_BY_ROLE = { admin: '/leads', agency: '/leads/agency', agent: '/leads/mine', employee: '/leads/assigned' };
 const PATH_BY_ROLE = { admin: '/admin/leads', agency: '/agency/leads', agent: '/agent/leads', employee: '/employee/leads' };
@@ -36,25 +37,48 @@ const avatarBg = (name) => {
 const initials = (name) =>
   (name || '?').split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase();
 
+// Which summary card a consent status label belongs to.
+const consentGroup = (label) => {
+  if (/confirm/i.test(label || '')) return 'confirmed';
+  if (/declin|reject/i.test(label || '')) return 'declined';
+  return 'pending';
+};
+
 const STATUS_COLOR = {
   blue: '#3b82f6', green: '#22c55e', gold: '#f59e0b', orange: '#f97316',
   red: '#ef4444', cyan: '#06b6d4', purple: '#a855f7', default: '#94a3b8',
 };
 
-const TEMPLATE =
-  'Hi {customer}, Inizio Global here on behalf of {bank}. Please confirm you authorize us to process your {product} application{amount}. Reply YES to consent or STOP to cancel.';
+// Mirrors the approved WhatsApp template "consent_message" (stored on Voycell).
+// Display only — the real message is sent by waba.service.js.
+const TEMPLATE = `Hello {{first_name}},
+
+Thank you for your interest in [Credit Card / Loan] through MySilah.
+To assist you further, we may share your details with the relevant bank and/or its authorised partner to contact you regarding your enquiry.
+By replying "YES", you consent to sharing your details and receiving a call regarding your enquiry.`;
+
+const TEMPLATE_FOOTER = 'You can withdraw your consent at any time by replying "STOP"';
 
 function TemplatePreview() {
-  const parts = TEMPLATE.split(/(\{[^}]+\})/g);
+  const parts = TEMPLATE.split(/(\{\{[^}]+\}\}|\[[^\]]+\])/g);
   return (
-    <div style={{ fontSize: 13, color: '#1e293b', lineHeight: 1.7 }}>
-      {parts.map((p, i) =>
-        p.startsWith('{') ? (
-          <span key={i} style={{ color: '#7C3AED', fontWeight: 600 }}>{p}</span>
-        ) : (
-          <span key={i}>{p}</span>
-        )
-      )}
+    <div>
+      <div style={{ fontSize: 13, color: '#1e293b', lineHeight: 1.7, whiteSpace: 'pre-line' }}>
+        {parts.map((p, i) =>
+          p.startsWith('{{') || p.startsWith('[') ? (
+            <span key={i} style={{ color: '#7C3AED', fontWeight: 600 }}>{p}</span>
+          ) : (
+            <span key={i}>{p}</span>
+          )
+        )}
+      </div>
+      <div style={{ fontSize: 11, color: '#64748b', marginTop: 6 }}>{TEMPLATE_FOOTER}</div>
+      <div style={{
+        marginTop: 10, padding: '6px 0', textAlign: 'center', fontSize: 13, fontWeight: 600,
+        color: '#0f172a', border: '1px solid #e2e8f0', borderRadius: 8, background: '#fff',
+      }}>
+        <MessageOutlined style={{ marginRight: 6 }} />YES
+      </div>
     </div>
   );
 }
@@ -74,6 +98,10 @@ export default function ConsentLogs() {
   const [allStatuses, setAllStatuses] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [cardFilter, setCardFilter] = useState(null); // null | 'sent' | 'pending' | 'confirmed' | 'declined'
+  const listRef = useRef(null);
 
   useEffect(() => {
     Promise.all([
@@ -88,36 +116,57 @@ export default function ConsentLogs() {
       .finally(() => setLoading(false));
   }, [apiUrl]);
 
-  // Count leads per current consentStatus
+  // Summary cards, by each lead's current consent status:
+  //   Sent      = every lead that got the consent message (any consent status)
+  //   Pending   = no reply yet (still "Sent", manually "Pending", or any other non-final status)
+  //   Confirmed = replied YES;  Declined = replied NO / STOP
   const consentCounts = useMemo(() => {
-    const countMap = {};
+    let sent = 0, pending = 0, confirmed = 0, declined = 0;
     for (const lead of leads) {
-      if (lead.consentStatus) {
-        const k = String(lead.consentStatus._id);
-        countMap[k] = (countMap[k] || 0) + 1;
-      }
+      if (!lead.consentStatus) continue;
+      sent++;
+      const g = consentGroup(lead.consentStatus.label);
+      if (g === 'confirmed') confirmed++;
+      else if (g === 'declined') declined++;
+      else pending++;
     }
-    const ORDER = ['sent', 'pending', 'confirmed', 'declined', 'rejected'];
-    const rank = (label) => {
-      const l = (label || '').toLowerCase();
-      const i = ORDER.findIndex((k) => l.includes(k));
-      return i === -1 ? 99 : i;
-    };
-    const base = allStatuses.length > 0
-      ? allStatuses.map((s) => ({ ...s, count: countMap[String(s._id)] || 0 }))
-      : Object.entries(countMap).map(([id, count]) => {
-          const s = leads.find((l) => l.consentStatus && String(l.consentStatus._id) === id)?.consentStatus;
-          return { ...(s || { _id: id, label: id, color: 'default' }), count };
-        });
-    return base.sort((a, b) => rank(a.label) - rank(b.label));
+    // Reuse the admin-defined label/colour for the final statuses so cards match the badges.
+    const confirmedStatus = allStatuses.find((s) => consentGroup(s.label) === 'confirmed');
+    const declinedStatus = allStatuses.find((s) => consentGroup(s.label) === 'declined');
+    return [
+      { _id: 'sent',      label: 'Sent',      color: 'blue',   count: sent,      sub: 'Total consent messages sent' },
+      { _id: 'pending',   label: 'Pending',   color: 'orange', count: pending,   sub: 'No reply yet' },
+      { _id: 'confirmed', label: confirmedStatus?.label || 'Confirmed', color: confirmedStatus?.color || 'green', count: confirmed, sub: 'Replied YES' },
+      { _id: 'declined',  label: declinedStatus?.label || 'Declined',   color: declinedStatus?.color || 'red',   count: declined,  sub: 'Replied NO / STOP' },
+    ];
   }, [leads, allStatuses]);
 
-  // Flatten all consentStatusHistory entries across all leads into a single feed
+  // Flatten all consentStatusHistory entries across all leads into a single feed.
+  // With a card filter on, show one row per lead (its latest entry) whose current
+  // status is in that card, so the row count matches the card number.
   const feed = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const entries = leads.flatMap((lead) =>
-      (lead.consentStatusHistory || []).map((h) => ({ ...h, lead }))
-    );
+    const perLead = leads.map((lead) => {
+      const history = (lead.consentStatusHistory || []).map((h) => ({ ...h, lead }));
+      // Older leads got their status set automatically (lead created / customer replied on
+      // WhatsApp) without a log entry. Show the current status so they still appear here.
+      const last = history.reduce((a, b) => (new Date(b.changedAt) >= new Date(a.changedAt) ? b : a), history[0]);
+      const cs = lead.consentStatus;
+      if (cs && (!last || String(last.consentStatus?._id || last.consentStatus) !== String(cs._id))) {
+        // "Sent" is set when the lead is created; other statuses come later.
+        const at = /sent/i.test(cs.label || '') ? lead.createdAt : lead.updatedAt;
+        history.push({ consentStatus: cs, changedAt: at, lead });
+      }
+      return history;
+    });
+    const entries = cardFilter
+      ? perLead
+          .filter((h) => {
+            const cs = h[0]?.lead.consentStatus;
+            return cs && (cardFilter === 'sent' || consentGroup(cs.label) === cardFilter);
+          })
+          .map((h) => h.reduce((a, b) => (new Date(b.changedAt) >= new Date(a.changedAt) ? b : a)))
+      : perLead.flat();
     entries.sort((a, b) => new Date(b.changedAt) - new Date(a.changedAt));
     if (!q) return entries;
     return entries.filter(
@@ -126,7 +175,7 @@ export default function ConsentLogs() {
         (e.lead.phone || '').includes(q) ||
         e.lead.bank?.name?.toLowerCase().includes(q)
     );
-  }, [leads, search]);
+  }, [leads, search, cardFilter]);
 
   const iconForLabel = (label = '') => {
     const l = label.toLowerCase();
@@ -141,22 +190,33 @@ export default function ConsentLogs() {
     <div>
 
     {/* Consent status counts */}
-    {!loading && consentCounts.length > 0 && (
+    {!loading && (
       <div style={{ display: 'flex', gap: 14, marginBottom: 20, flexWrap: 'wrap' }}>
         {consentCounts.map((cs) => {
           const hex = STATUS_COLOR[cs.color] || STATUS_COLOR.default;
+          const active = cardFilter === cs._id;
+          const restShadow = active ? `0 0 0 2px ${hex}, 0 4px 16px ${hex}30` : '0 4px 16px rgba(15,23,42,0.08)';
+          const toggle = () => { setCardFilter(active ? null : cs._id); setPage(1); listRef.current?.scrollTo({ top: 0 }); };
           return (
             <div
               key={cs._id}
+              role="button"
+              tabIndex={0}
+              aria-pressed={active}
+              title={active ? 'Click to show all' : `Show ${cs.label.toLowerCase()} only`}
+              onClick={toggle}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } }}
               style={{
-                flex: '1 1 150px', minWidth: 140,
+                flex: '1 1 150px', minWidth: 140, maxWidth: isMobile ? undefined : 320,
                 borderRadius: 14, border: '1px solid #edf0f7', borderTop: `3px solid ${hex}`,
-                background: `linear-gradient(170deg, ${hex}12 0%, #ffffff 45%, #f8faff 100%)`,
-                boxShadow: '0 4px 16px rgba(15,23,42,0.08)', padding: '16px 18px',
-                transition: 'box-shadow 0.2s, transform 0.2s', cursor: 'default',
+                background: active
+                  ? `linear-gradient(170deg, ${hex}26 0%, #ffffff 55%, #f8faff 100%)`
+                  : `linear-gradient(170deg, ${hex}12 0%, #ffffff 45%, #f8faff 100%)`,
+                boxShadow: restShadow, padding: '16px 18px',
+                transition: 'box-shadow 0.2s, transform 0.2s', cursor: 'pointer', outline: 'none',
               }}
-              onMouseEnter={e => { e.currentTarget.style.boxShadow = `0 8px 24px ${hex}28`; e.currentTarget.style.transform = 'translateY(-2px)'; }}
-              onMouseLeave={e => { e.currentTarget.style.boxShadow = '0 4px 16px rgba(15,23,42,0.08)'; e.currentTarget.style.transform = 'translateY(0)'; }}
+              onMouseEnter={e => { e.currentTarget.style.boxShadow = active ? restShadow : `0 8px 24px ${hex}28`; e.currentTarget.style.transform = 'translateY(-2px)'; }}
+              onMouseLeave={e => { e.currentTarget.style.boxShadow = restShadow; e.currentTarget.style.transform = 'translateY(0)'; }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 8 }}>
                 <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.8, color: '#94a3b8' }}>{cs.label}</div>
@@ -165,6 +225,7 @@ export default function ConsentLogs() {
                 </div>
               </div>
               <div style={{ fontSize: 26, fontWeight: 700, color: '#1e293b', lineHeight: 1 }}>{cs.count}</div>
+              <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>{cs.sub}</div>
             </div>
           );
         })}
@@ -180,7 +241,12 @@ export default function ConsentLogs() {
             WhatsApp Consent Log
           </Typography.Title>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            Live thread of WhatsApp authorizations across all leads
+            {cardFilter ? (
+              <>
+                Showing <strong>{consentCounts.find((c) => c._id === cardFilter)?.label}</strong> leads only ·{' '}
+                <a onClick={() => { setCardFilter(null); setPage(1); }} style={{ color: '#7C3AED' }}>Show all</a>
+              </>
+            ) : 'Live thread of WhatsApp authorizations across all leads'}
           </Typography.Text>
         </div>
 
@@ -189,11 +255,11 @@ export default function ConsentLogs() {
           prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
           placeholder="Search name, phone, bank…"
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={(e) => { setSearch(e.target.value); setPage(1); }}
           style={{ marginBottom: 10 }}
         />
 
-        <div style={{
+        <div ref={listRef} style={{
           flex: 1, overflowY: 'auto', borderRadius: 12,
           border: '1px solid #e2e8f0', background: '#fff',
           maxHeight: isMobile ? '60vh' : undefined,
@@ -207,12 +273,11 @@ export default function ConsentLogs() {
               No consent logs found
             </div>
           ) : (
-            feed.map((entry, idx) => {
+            feed.slice((page - 1) * pageSize, page * pageSize).map((entry, i) => {
+              const idx = (page - 1) * pageSize + i;
               const lead = entry.lead;
               const cs = entry.consentStatus;
-              const productLabel = lead.productType === 'credit_card'
-                ? (lead.cardProduct?.name || 'Credit Card')
-                : (lead.loanProduct?.name || 'Loan');
+              const productLabel = productNameOf(lead);
               const bankName = lead.bank?.name || '';
               const csColor = cs ? (STATUS_COLOR[cs.color] || '#94a3b8') : '#94a3b8';
               const csLabel = cs ? cs.label.toUpperCase() : 'CLEARED';
@@ -281,6 +346,23 @@ export default function ConsentLogs() {
             })
           )}
         </div>
+
+        {!loading && feed.length > 0 && (
+          <Pagination
+            style={{ marginTop: 10, flexShrink: 0, alignSelf: 'flex-end' }}
+            size="small"
+            current={page}
+            pageSize={pageSize}
+            total={feed.length}
+            showSizeChanger
+            pageSizeOptions={[10, 20, 50, 100]}
+            showTotal={(total, [from, to]) => `${from}-${to} of ${total}`}
+            onChange={(p, size) => {
+              if (size !== pageSize) { setPageSize(size); setPage(1); } else setPage(p);
+              listRef.current?.scrollTo({ top: 0 });
+            }}
+          />
+        )}
       </div>
 
       {/* RIGHT — template panel */}
@@ -302,9 +384,6 @@ export default function ConsentLogs() {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {[
-              { label: 'Auto-resend after', value: '24 hours' },
-              { label: 'Max attempts',      value: '3' },
-              { label: 'Language',          value: 'English / Arabic auto' },
               { label: 'Compliance',        value: 'UAE CBUAE 2024-12' },
             ].map(({ label, value }) => (
               <div key={label} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>

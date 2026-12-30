@@ -1,0 +1,155 @@
+@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&display=swap');
+
+/* Referral Partner Clawback Policy — mirrors the client's PDF: navy cover,
+   highlight cards with coloured edges, navy table heads, dark red / amber
+   warning panels. Everything is scoped under .cb-policy so the admin-edited
+   HTML can't affect the rest of the app. */
+.cb-policy {
+  --cb-navy: #0e1550;
+  --cb-ink: #1e2a78;
+  --cb-text: #3b4256;
+  --cb-muted: #6b7280;
+  --cb-line: #e3e6f0;
+  --cb-zebra: #f1f3f9;
+  --cb-blue: #1e5bff;
+  color: var(--cb-text);
+  font-size: 14px;
+  line-height: 1.65;
+}
+.cb-policy h1, .cb-policy h2, .cb-policy h3, .cb-policy h4 {
+  font-family: 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  color: var(--cb-ink);
+  margin: 0;
+}
+.cb-policy h2 { font-size: 19px; font-weight: 700; margin: 28px 0 10px; }
+.cb-policy h3 { font-size: 15px; font-weight: 600; }
+.cb-policy p { margin: 0 0 10px; }
+.cb-policy ul { margin: 0 0 12px; padding: 0; list-style: none; }
+.cb-policy ul li { position: relative; padding-left: 20px; margin-bottom: 4px; }
+.cb-policy ul li::before {
+  content: ''; position: absolute; left: 4px; top: 0.62em;
+  width: 7px; height: 7px; border-radius: 50%; background: var(--cb-blue);
+}
+.cb-policy a { color: var(--cb-blue); }
+
+/* Cover */
+.cb-policy .cb-cover {
+  background: radial-gradient(120% 140% at 0% 0%, #1b2a8f 0%, var(--cb-navy) 55%, #0a0f3d 100%);
+  color: #fff;
+  border-radius: 14px;
+  padding: 28px 28px 26px;
+  margin-bottom: 18px;
+}
+.cb-policy .cb-cover h1 { color: #fff; font-size: 30px; font-weight: 700; line-height: 1.15; margin: 10px 0 8px; }
+.cb-policy .cb-cover p { margin: 0; }
+.cb-policy .cb-tagline {
+  font-family: 'Poppins', sans-serif; font-size: 11px; font-weight: 600;
+  letter-spacing: 0.32em; color: #a5b4fc; padding-bottom: 12px;
+  border-bottom: 1px solid rgba(96, 165, 250, 0.35); display: inline-block;
+}
+.cb-policy .cb-subtitle { font-family: 'Poppins', sans-serif; font-size: 17px; font-weight: 600; color: #e0e7ff; }
+.cb-policy .cb-applies { font-weight: 600; color: #c7d2fe; margin-top: 10px !important; }
+.cb-policy .cb-covering { color: #a5b4fc; }
+.cb-policy .cb-version-line { font-size: 12px; color: #8b93c9; margin-top: 14px !important; }
+
+/* Policy highlights */
+.cb-policy .cb-highlights-title { margin-bottom: 10px; }
+.cb-policy .cb-highlights { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 8px; }
+.cb-policy .cb-highlight {
+  background: #fff; border: 1px solid var(--cb-line); border-left: 4px solid var(--cb-blue);
+  border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 3px;
+}
+.cb-policy .cb-highlight strong { font-family: 'Poppins', sans-serif; color: var(--cb-ink); font-size: 14px; }
+.cb-policy .cb-highlight span { font-size: 12.5px; color: var(--cb-muted); line-height: 1.5; }
+.cb-policy .cb-hl-indigo { border-left-color: #3730a3; }
+.cb-policy .cb-hl-red { border-left-color: #dc2626; }
+.cb-policy .cb-hl-blue { border-left-color: #1e5bff; }
+.cb-policy .cb-hl-purple { border-left-color: #8b5cf6; }
+
+/* Section eyebrows exactly as the PDF prints them */
+.cb-policy .cb-eyebrow {
+  font-family: 'Poppins', sans-serif; font-size: 11px; font-weight: 600;
+  letter-spacing: 0.18em; color: var(--cb-blue); margin: 30px 0 -22px;
+}
+
+/* Document overview */
+.cb-policy .cb-meta {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px;
+  background: var(--cb-zebra); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; font-size: 13px;
+}
+.cb-policy .cb-meta span {
+  display: block; font-family: 'Poppins', sans-serif; font-size: 10.5px; font-weight: 600;
+  letter-spacing: 0.06em; color: var(--cb-ink); margin-bottom: 2px;
+}
+.cb-policy .cb-toc {
+  columns: 2; column-gap: 28px; margin: 6px 0 0; padding-left: 22px;
+  font-family: 'Poppins', sans-serif; font-weight: 500; font-size: 13px; color: #1f2937;
+}
+.cb-policy .cb-toc li { padding: 4px 0; border-bottom: 1px dashed #d7dbea; break-inside: avoid; }
+
+/* Tables */
+.cb-policy .cb-table { width: 100%; border-collapse: collapse; margin: 4px 0 14px; font-size: 13px; }
+.cb-policy .cb-table th {
+  background: #1a237e; color: #fff; text-align: left; font-family: 'Poppins', sans-serif;
+  font-weight: 600; padding: 8px 12px;
+}
+.cb-policy .cb-table td { padding: 8px 12px; border-bottom: 1px solid var(--cb-line); vertical-align: top; }
+.cb-policy .cb-table tbody tr:nth-child(even) td { background: var(--cb-zebra); }
+.cb-policy .cb-table td:first-child { width: 34%; color: #374151; }
+
+/* Notes and warning panels */
+.cb-policy .cb-note {
+  background: #eef3ff; border-left: 4px solid var(--cb-blue); border-radius: 8px;
+  padding: 10px 14px; margin: 0 0 10px; color: #1f2937;
+}
+.cb-policy .cb-alert { border-radius: 12px; padding: 16px 18px; margin: 8px 0 14px; }
+.cb-policy .cb-alert h4 { font-size: 15px; font-weight: 700; margin-bottom: 6px; }
+.cb-policy .cb-alert p:last-child, .cb-policy .cb-alert ul:last-child { margin-bottom: 0; }
+.cb-policy .cb-alert-red { background: #3a1214; border: 1px solid #7f1d1d; color: #f3dede; }
+.cb-policy .cb-alert-red h4 { color: #f6877a; }
+.cb-policy .cb-alert-red ul li::before { background: #ef4444; }
+.cb-policy .cb-alert-amber { background: #3b2a0a; border: 1px solid #92400e; color: #f6ecd8; }
+.cb-policy .cb-alert-amber h4 { color: #f7c46c; }
+.cb-policy .cb-alert-amber strong { color: #fff; }
+
+/* Support bar */
+.cb-policy .cb-support {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  background: #1a237e; color: #e0e7ff; border-radius: 10px; padding: 12px 18px; margin-bottom: 8px;
+}
+.cb-policy .cb-support a { color: #60a5fa; font-family: 'Poppins', sans-serif; font-weight: 600; font-size: 15px; text-decoration: none; }
+.cb-policy .cb-fineprint { font-size: 11.5px; color: #9ca3af; margin-top: 14px; }
+
+@media (max-width: 640px) {
+  .cb-policy .cb-cover { padding: 22px 18px; }
+  .cb-policy .cb-cover h1 { font-size: 24px; }
+  .cb-policy .cb-highlights { grid-template-columns: minmax(0, 1fr); }
+  .cb-policy .cb-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cb-policy .cb-toc { columns: 1; }
+  .cb-policy .cb-table td:first-child { width: 40%; }
+}
+
+/* Modal chrome */
+/* antd 6 names the panel .ant-modal-container (older: .ant-modal-content) */
+.cb-modal .ant-modal-container,
+.cb-modal .ant-modal-content { padding: 0; overflow: hidden; border-radius: 16px; }
+.cb-modal .ant-modal-body { padding: 0; }
+/* Close button sits over the navy cover or white text as the body scrolls —
+   a white disc keeps it visible on both. */
+.cb-modal .ant-modal-close {
+  top: 12px; inset-inline-end: 12px; z-index: 2;
+  background: #fff; border-radius: 50%; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.18);
+}
+.cb-modal .ant-modal-close:hover { background: #f1f5f9; }
+.cb-modal-body { max-height: min(68vh, 720px); overflow-y: auto; padding: 22px 24px 8px; overscroll-behavior: contain; }
+.cb-modal-footer {
+  border-top: 1px solid #e3e6f0; background: #f8f9fc; padding: 14px 24px;
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+}
+.cb-modal-footer .ant-checkbox-wrapper { font-size: 13.5px; color: #1f2937; font-weight: 500; max-width: 520px; line-height: 1.45; }
+@media (max-width: 640px) {
+  .cb-modal-body { padding: 16px 16px 6px; max-height: 62vh; }
+  .cb-modal-footer { padding: 12px 16px; }
+  .cb-modal-footer .cb-actions { width: 100%; display: flex; gap: 8px; }
+  .cb-modal-footer .cb-actions .ant-btn { flex: 1; }
+}

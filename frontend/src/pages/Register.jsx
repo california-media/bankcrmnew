@@ -45,7 +45,7 @@ function Register() {
   const { user, status, error, registrationPending, otpStatus, otpError, phoneVerifyToken } = useSelector((s) => s.auth);
   const [form] = Form.useForm();
   const screens = useBreakpoint();
-  const isMobile = !screens.md;
+  const isPhone = !screens.sm;
   const [uaepassError, setUaepassError] = useState(null);
   const [otpDigits, setOtpDigits] = useState(['', '', '', '', '', '']);
   const [resendTimer, setResendTimer] = useState(60);
@@ -69,15 +69,21 @@ function Register() {
   useEffect(() => () => dispatch(resetRegistrationPending()), [dispatch]);
 
   useEffect(() => {
-    document.body.style.overflow = isMobile ? '' : 'hidden';
-    return () => { document.body.style.overflow = ''; };
-  }, [isMobile]);
-
-  useEffect(() => {
     const prefill = searchParams.get('uaepass_prefill');
+    const toSmallAgency = (state) => navigate('/register/agency?type=small', { replace: true, state });
+    // UAE PASS always answers here. Was it a small agency's sign-up (RegisterAgency)?
+    let wasSmallAgency = false;
+    try {
+      wasSmallAgency = sessionStorage.getItem('signupAccount') === 'small_agency';
+      sessionStorage.removeItem('signupAccount');
+    } catch { /* storage is off: stay on this page */ }
     if (prefill) {
       try {
         const payload = JSON.parse(atob(prefill.split('.')[1]));
+        if (payload.account === 'small_agency') {
+          toSmallAgency({ uaepassPrefill: prefill });
+          return;
+        }
         form.setFieldsValue({
           name:            payload.name       || '',
           phone:           payload.phone      || '',
@@ -87,7 +93,11 @@ function Register() {
       } catch { /* ignore */ }
     }
     const errCode = searchParams.get('uaepass_error');
-    if (errCode) setUaepassError(UAE_PASS_ERROR_MESSAGES[errCode] || 'User cancelled the login');
+    if (errCode) {
+      const text = UAE_PASS_ERROR_MESSAGES[errCode] || 'User cancelled the login';
+      if (wasSmallAgency) toSmallAgency({ uaepassError: text });
+      else setUaepassError(text);
+    }
   }, [searchParams]);
 
   const onFinish = (values) => {
@@ -155,7 +165,11 @@ function Register() {
     dispatch(verifyOtp({ phone, otp }));
   };
 
-  const handleUaePass = () => { window.location.href = `${API_BASE}/api/auth/uaepass/init`; };
+  // The partner code goes along (?ref=), so an account UAE PASS creates straight away keeps the invite.
+  const handleUaePass = () => {
+    const ref = refCode ? `?ref=${encodeURIComponent(refCode)}` : '';
+    window.location.href = `${API_BASE}/api/auth/uaepass/init${ref}`;
+  };
   const isPrefilled   = !!searchParams.get('uaepass_prefill');
 
   if (registrationPending) {
@@ -200,7 +214,7 @@ function Register() {
         border: '1px solid #E8E8EE',
         borderTop: '3px solid #7C3AED',
         borderRadius: 16,
-        padding:'20px 32px 16px',
+        padding: isPhone ? '20px 20px 16px' : '20px 32px 16px',
         boxShadow:'0 24px 64px -16px rgba(11,15,30,0.10), 0 8px 24px -8px rgba(11,15,30,0.06)',
         position: 'relative',
         zIndex: 1,
@@ -265,7 +279,7 @@ function Register() {
 
           {(otpStatus === 'sent' || otpStatus === 'verifying') && (
             <div style={{ marginBottom: 10 }}>
-              <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
                 {otpDigits.map((digit, i) => (
                   <Input
                     key={i}
@@ -309,7 +323,7 @@ function Register() {
             <Input prefix={<span style={{ color:'#94a3b8', marginRight:4 }}>Partner Code</span>} placeholder="(optional)" style={inputStyle} />
           </Form.Item>
           <Form.Item name="superAgentCode" style={itemStyle} initialValue={(searchParams.get('sa') || '').toUpperCase() || undefined}>
-            <Input placeholder="Super Referral Partner Code (optional)" style={inputStyle} />
+            <Input placeholder="Super Referral Partner or Small Agency Code (optional)" style={inputStyle} />
           </Form.Item>
 
           <Form.Item
@@ -375,6 +389,9 @@ function Register() {
                   cursor: not-allowed;
                   box-shadow: none;
                 }
+                @media (max-width: 575px) {
+                  .uaepass-btn { min-width: 0; padding: 10px 12px; }
+                }
               `}</style>
               <div style={{ display:'flex', justifyContent:'center', }}>
               <button
@@ -390,7 +407,7 @@ function Register() {
               </button>
               </div>
               <div style={{ display:'flex', justifyContent:'center', marginTop:5 }}>
-                <p style={{ textAlign:'center', fontSize:15, color:'#78849E', margin:'2px 0 0 50px', minWidth:300, textAlign:'center', fontFamily:"sf-pro-medium" }}>
+                <p style={{ textAlign:'center', fontSize:15, color:'#78849E', margin: isPhone ? '2px 0 0' : '2px 0 0 50px', minWidth: isPhone ? 0 : 300, textAlign:'center', fontFamily:"sf-pro-medium" }}>
                   {/* Instant verification using your Emirates ID */}
                   A single trusted digital identity for all citizens, residents, and visitors.
                 </p>
@@ -408,6 +425,8 @@ function Register() {
             <span style={{ flex:1, height:1, background:'#E5E7EB' }} />
           </div>
           <Link to="/register/agency" style={{ color:'#7C3AED', fontWeight:500 }}>Register as Agency</Link>
+          {' · '}
+          <Link to="/register/agency?type=small" style={{ color:'#7C3AED', fontWeight:500 }}>Register as Small Agency</Link>
           {' · '}
           <Link to="/register/agency?type=super" style={{ color:'#7C3AED', fontWeight:500 }}>Register as Super Referral Partner</Link>
         </div>

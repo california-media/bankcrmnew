@@ -1,9 +1,10 @@
-import { Routes, Route, Navigate, useParams } from 'react-router-dom';
+import { Routes, Route, Navigate } from 'react-router-dom';
 import { ConfigProvider, theme as antdTheme } from 'antd';
 import { useSelector } from 'react-redux';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import RegisterAgency from './pages/RegisterAgency';
+import ReferralForm from './pages/ReferralForm';
 import TrackStatus from './pages/TrackStatus';
 import SetPassword from './pages/SetPassword';
 import ForgotPassword from './pages/ForgotPassword';
@@ -28,7 +29,6 @@ import MyLeads from './pages/agent/MyLeads';
 import Commissions from './pages/agent/Commissions';
 import AgentProducts from './pages/agent/Products';
 import AgentSettings from './pages/agent/Settings';
-import AgentPromotions from './pages/agent/Promotions';
 import AgentResources from './pages/agent/Resources';
 import AgencyDashboard from './pages/agency/Dashboard';
 import AgencyLeads from './pages/agency/Leads';
@@ -45,13 +45,13 @@ import Receive from './pages/admin/Receive';
 import AgencyLedger from './pages/admin/AgencyLedger';
 import CreditNotes from './pages/admin/CreditNotes';
 import Invoices from './pages/admin/Invoices';
-import Promotions from './pages/admin/Promotions';
 import EmployeeStatuses from './pages/admin/EmployeeStatuses';
 import BucketRequests from './pages/admin/BucketRequests';
 import Inquiries from './pages/admin/Inquiries';
 import Support from './pages/Support';
 import SubAgents from './pages/agent/SubAgents';
 import SubAgentLeads from './pages/agent/SubAgentLeads';
+import AgentAmounts from './pages/agent/AgentAmounts';
 import EmployeeDashboard from './pages/employee/Dashboard';
 import EmployeeLeads from './pages/employee/AssignedLeads';
 import LeadDetail from './pages/leads/LeadDetail';
@@ -69,6 +69,7 @@ import CoinsVouchers from './pages/admin/CoinsVouchers';
 import ProductOfMonth from './pages/admin/ProductOfMonth';
 import Companies from './pages/admin/Companies';
 import EmailSettings from './pages/admin/EmailSettings';
+import NotificationCenter from './pages/admin/NotificationCenter';
 import AgencyReports from './pages/agency/Reports';
 import AgentReports from './pages/agent/Reports';
 import VerifyEmail from './pages/VerifyEmail';
@@ -107,13 +108,6 @@ function SuperAdminOnly({ children }) {
   return user?.role === 'admin' && !user.adminScope ? children : <Navigate to="/admin" replace />;
 }
 
-// Referral link / QR (/ref/:code): agent sign-up with the partner code filled in (user, 2026-10-30).
-// It used to open the client application form (pages/ReferralForm), which is no longer routed.
-function RefSignup() {
-  const { code } = useParams();
-  return <Navigate to={`/register?ref=${encodeURIComponent(code || '')}`} replace />;
-}
-
 function App() {
   return (
     // virtual={false}: disables antd's virtual-scroll dropdown list app-wide.
@@ -135,7 +129,10 @@ function App() {
         <Route path="/privacy" element={<PrivacyPolicy />} />
         <Route path="/auth/uaepass/callback" element={<UaePassCallback />} />
         <Route path="/verify-email" element={<VerifyEmail />} />
-        <Route path="/ref/:code" element={<RefSignup />} />
+        {/* Customer referral link (agent Settings → "Customer Referral Link"): the client application form. */}
+        <Route path="/ref/:code" element={<ReferralForm />} />
+        {/* Customer link (agent New Lead, products on the referral form): the same form, already filled in for one customer. */}
+        <Route path="/apply/:token" element={<ReferralForm />} />
         <Route path="/track-status" element={<TrackStatus />} />
         {/* Standalone, no sidebar — this is what "View" opens in a new tab.
             Server-side getOne/pdf still scope by agency, so this URL is only
@@ -163,6 +160,7 @@ function App() {
           <Route path="leads/:id" element={<LeadDetail />} />
           <Route path="agents" element={<AdminAgents key="agents" />} />
           <Route path="super-agents" element={<AdminAgents key="super-agents" superOnly />} />
+          <Route path="small-agencies" element={<AdminAgents key="small-agencies" smallAgencies />} />
           <Route path="agents/:id" element={<AgentDetail />} />
           <Route path="card-products" element={<CardProducts />} />
           <Route path="featured-products" element={<FeaturedProducts />} />
@@ -176,7 +174,6 @@ function App() {
           <Route path="agency-ledger" element={<AgencyLedger />} />
           <Route path="credit-notes" element={<CreditNotes />} />
           <Route path="invoices" element={<Invoices />} />
-          <Route path="promotions" element={<Promotions />} />
           <Route path="employee-statuses" element={<EmployeeStatuses />} />
           <Route path="pipeline" element={<Pipeline />} />
           <Route path="consent-logs" element={<ConsentLogs />} />
@@ -194,6 +191,7 @@ function App() {
           <Route path="coins" element={<SuperAdminOnly><CoinsVouchers /></SuperAdminOnly>} />
           <Route path="companies" element={<SuperAdminOnly><Companies /></SuperAdminOnly>} />
           <Route path="email-settings" element={<SuperAdminOnly><EmailSettings /></SuperAdminOnly>} />
+          <Route path="notification-center" element={<SuperAdminOnly><NotificationCenter /></SuperAdminOnly>} />
         </Route>
 
         <Route
@@ -214,11 +212,11 @@ function App() {
           <Route path="profile" element={<Profile />} />
           <Route path="notifications" element={<Notifications />} />
           <Route path="settings" element={<Profile />} />
-          <Route path="promotions" element={<AgentPromotions />} />
           <Route path="resources" element={<AgentResources />} />
           <Route path="support" element={<Support />} />
           <Route path="sub-agents" element={<SubAgents />} />
           <Route path="sub-agent-leads" element={<SubAgentLeads />} />
+          <Route path="agent-amounts" element={<AgentAmounts />} />
         </Route>
 
         <Route

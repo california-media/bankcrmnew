@@ -191,12 +191,12 @@ function SettingsTab() {
     <div style={{ maxWidth: 760 }}>
       {error && <Alert type="error" showIcon message={error} closable onClose={() => setError('')} style={{ marginBottom: 16 }} />}
       <div style={cardStyle}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 12 }}>
           <div>
             <div style={{ fontWeight: 600, color: '#0f172a' }}>Daily spin wheel</div>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>4 to 8 segments. Chance is each weight divided by the total.</Typography.Text>
           </div>
-          <Switch checked={spinEnabled} onChange={setSpinEnabled} checkedChildren="On" unCheckedChildren="Off" />
+          <Switch checked={spinEnabled} onChange={setSpinEnabled} checkedChildren="On" unCheckedChildren="Off" style={{ flexShrink: 0 }} />
         </div>
         <Table size="small" rowKey={(_, i) => i} loading={loading} pagination={false} dataSource={segments} columns={columns} scroll={{ x: 'max-content' }} />
         <Button style={{ marginTop: 12 }} icon={<PlusOutlined />} disabled={segments.length >= 8}
@@ -244,7 +244,7 @@ function SettingsTab() {
         </div>
         <Table size="small" rowKey="key" loading={loading} pagination={false} dataSource={missions} columns={missionColumns} scroll={{ x: 'max-content' }} />
       </div>
-      <Space>
+      <Space wrap>
         <Button type="primary" loading={saving} onClick={save}>Save settings</Button>
         {updatedAt && <Typography.Text type="secondary" style={{ fontSize: 12 }}>Last saved {fmt(updatedAt)}</Typography.Text>}
       </Space>
@@ -363,7 +363,7 @@ function VouchersTab() {
       title: 'Logo', dataIndex: 'logoUrl', width: 70,
       render: (u) => (u ? <img src={u} alt="" style={{ width: 36, height: 36, objectFit: 'contain', borderRadius: 6, border: '1px solid #e2e8f0' }} /> : '—'),
     },
-    { title: 'Title', dataIndex: 'title', render: (t, r) => <div><div style={{ fontWeight: 600 }}>{t}</div>{r.brand && <div style={{ fontSize: 12, color: '#64748b' }}>{r.brand}</div>}</div> },
+    { title: 'Title', dataIndex: 'title', render: (t, r) => <div><div onClick={() => openForm(r)} style={{ fontWeight: 600, cursor: 'pointer' }}>{t}</div>{r.brand && <div style={{ fontSize: 12, color: '#64748b' }}>{r.brand}</div>}</div> },
     { title: 'Category', dataIndex: 'category', render: (c) => c || '—' },
     { title: 'Coins', dataIndex: 'coinCost' },
     { title: 'Theme', dataIndex: 'theme', render: (t) => <Tag>{t}</Tag> },
@@ -389,7 +389,7 @@ function VouchersTab() {
 
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 12 }}>
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>Stock shows available / assigned codes.</Typography.Text>
         <Button type="primary" icon={<PlusOutlined />} onClick={() => openForm(null)}>New Voucher</Button>
       </div>
@@ -401,7 +401,7 @@ function VouchersTab() {
         okText="Save" confirmLoading={saving} destroyOnClose width={640}>
         <Form form={form} layout="vertical">
           <Form.Item name="title" label="Title" rules={[{ required: true, message: 'Title is required' }]}><Input /></Form.Item>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 12px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: '0 12px' }}>
             <Form.Item name="brand" label="Brand"><Input /></Form.Item>
             <Form.Item name="category" label="Category"><Input /></Form.Item>
             <Form.Item name="valueLabel" label="Value label"><Input placeholder="e.g. AED 50" /></Form.Item>
@@ -499,7 +499,7 @@ function RedemptionsTab() {
       <Space wrap style={{ marginBottom: 12 }}>
         <Input type="date" value={filters.from} onChange={(e) => setFilters({ ...filters, from: e.target.value })} />
         <Input type="date" value={filters.to} onChange={(e) => setFilters({ ...filters, to: e.target.value })} />
-        <Select allowClear placeholder="All vouchers" style={{ minWidth: 180 }} value={filters.voucher}
+        <Select showSearch optionFilterProp="label" allowClear placeholder="All vouchers" style={{ minWidth: 180 }} value={filters.voucher}
           onChange={(v) => setFilters({ ...filters, voucher: v })} options={vouchers.map((v) => ({ value: v._id, label: v.title }))} />
         <Input placeholder="Agent name or email" value={filters.agent} onChange={(e) => setFilters({ ...filters, agent: e.target.value })}
           onPressEnter={() => fetchPage(1, filters, false)} />

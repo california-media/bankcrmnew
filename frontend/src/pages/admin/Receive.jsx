@@ -10,11 +10,10 @@ import dayjs from 'dayjs';
 import * as XLSX from 'xlsx';
 import api from '../../api/client';
 import { aed } from '../../utils/dirham';
+import { PrivateFileLink } from '../../components/PrivateFile';
 
 const TAB_LABELS = { pending: 'Awaiting Receipt', receipt: 'Receipt Submitted', confirmed: 'Marked Received' };
 
-const API_BASE = import.meta.env.VITE_API_URL?.replace(/\/api$/, '') || 'http://localhost:5000';
-const UPLOADS_BASE = import.meta.env.VITE_UPLOADS_BASE || `${API_BASE}/uploads`;
 
 export default function Receive() {
   const navigate = useNavigate();
@@ -235,14 +234,13 @@ export default function Receive() {
             <Typography.Text style={{ fontSize: 12, fontFamily: 'monospace' }}>{row.disbursementReceipt}</Typography.Text>
           )}
           {row.disbursementReceiptFile && (
-            <a
-              href={`${UPLOADS_BASE}/receipts/${row.disbursementReceiptFile}`}
-              target="_blank"
-              rel="noreferrer"
+            <PrivateFileLink
+              folder="receipts"
+              name={row.disbursementReceiptFile}
               onClick={(e) => e.stopPropagation()}
             >
               <FileOutlined /> View file
-            </a>
+            </PrivateFileLink>
           )}
           <Typography.Text type="secondary" style={{ fontSize: 11 }}>
             {new Date(row.disbursementReceiptAt).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' })}
@@ -330,7 +328,7 @@ export default function Receive() {
 
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
         <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, color: '#0f172a' }}>Receive</h2>
         <div style={{ display: 'flex', gap: 8 }}>
           {tab === 'receipt' && stats.receiptCount > 0 && (
@@ -347,7 +345,7 @@ export default function Receive() {
         </div>
       </div>
 
-      <Row gutter={16} style={{ marginBottom: 24 }}>
+      <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
         {[
           { color: '#f59e0b', icon: <ClockCircleOutlined />, label: 'AWAITING RECEIPT', value: aed(stats.pendingAmount), sub: `${stats.pendingCount} lead${stats.pendingCount !== 1 ? 's' : ''} — no agency receipt yet` },
           { color: '#2563eb', icon: <InboxOutlined />, label: 'RECEIPT SUBMITTED', value: aed(stats.receiptAmount), sub: `${stats.receiptCount} lead${stats.receiptCount !== 1 ? 's' : ''} — awaiting confirmation` },

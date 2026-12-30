@@ -66,7 +66,7 @@ function AgencyCommissionRules() {
   };
 
   const columns = [
-    { title: 'Product', dataIndex: 'productType', render: (v) => PRODUCTS.find((p) => p.value === v)?.label },
+    { title: 'Product', dataIndex: 'productType', render: (v, row) => <span onClick={() => openEdit(row)} style={{ cursor: 'pointer' }}>{PRODUCTS.find((p) => p.value === v)?.label}</span> },
     { title: 'Bank', dataIndex: ['bank', 'name'] },
     {
       title: 'Amount per Approval',
@@ -95,7 +95,7 @@ function AgencyCommissionRules() {
 
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
         <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, color: '#0f172a' }}>Commission Rules</h2>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>Add Rule</Button>
       </div>

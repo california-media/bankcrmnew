@@ -297,11 +297,23 @@ export default {
         },
         {
           "type": "sub",
-          "text": "7A.8 Super Agents and Sub-Agents"
+          "text": "7A.8 Super Agents, Small Agencies and Their Agents"
         },
         {
           "type": "p",
           "text": "A Referral Partner who registers using a Super Agent code is attached to that Super Agent as a sub-agent, and the Super Agent may earn an additional commission on the sub-agent's approved leads. A Super Agent may see the leads submitted by its sub-agents but is not entitled to see the customer's phone number or email address, or the sub-agent's own commission. A Super Agent cannot add, edit, or remove sub-agents; this is managed by MySilah. If a Super Agent's account is deactivated, its sub-agents are moved to MySilah directly, and leads submitted after deactivation do not earn that Super Agent any commission."
+        },
+        {
+          "type": "p",
+          "text": "A Small Agency is a Referral Partner whose Rewards per product are agreed with MySilah individually. New amounts apply to leads submitted after the change; a lead already submitted keeps the amounts of the day it was submitted. A Referral Partner who joins a Small Agency works as its agent: the agent receives the agent amount set by MySilah, or by the Small Agency where MySilah allows it, and the Small Agency receives the rest of the agreed amount. An agent's amount can therefore be different from the standard Reward shown to other Referral Partners."
+        },
+        {
+          "type": "p",
+          "text": "MySilah may pay a Small Agency a monthly bonus based on the number of approved leads or, for loans, the total approved loan amount in a calendar month (UAE time). Credit cards, loans and accounts are counted separately and the count starts again every month. Only leads that are approved and not rejected or clawed back are counted. MySilah may change the bonus levels. If a lead is rejected or clawed back after the bonus was paid, the bonus paid for that lead must be repaid and may be deducted from later payments."
+        },
+        {
+          "type": "p",
+          "text": "A Small Agency may see the leads submitted by its agents but is not entitled to see the customer's phone number or email address. If a Small Agency's account is deactivated, its agents work with MySilah directly and return to the Small Agency if it is activated again, unless they have joined another partner in the meantime."
         },
         {
           "type": "sub",

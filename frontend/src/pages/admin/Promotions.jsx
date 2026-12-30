@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Tabs, Table, Button, Modal, Form, Input, InputNumber, Switch, Tag, Select, DatePicker, message, Popconfirm, Space, Typography, Radio } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined, LinkOutlined } from '@ant-design/icons';
+import { PlusOutlined, EditOutlined, DeleteOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import api from '../../api/client';
-import SaraGuideTab from './SaraGuideTab';
 
 const STATUS_COLORS = { earned: 'gold', sent: 'blue', redeemed: 'green' };
 const PRODUCT_TYPE_LABELS = { credit_card: 'Cards', loan: 'Loans', account: 'Accounts' };
@@ -95,7 +94,7 @@ function TiersTab() {
   };
 
   const columns = [
-    { title: 'Name', dataIndex: 'name', render: (v) => <span style={{ fontWeight: 600 }}>{v}</span> },
+    { title: 'Name', dataIndex: 'name', render: (v, row) => <span onClick={() => openEdit(row)} style={{ fontWeight: 600, cursor: 'pointer' }}>{v}</span> },
     { title: 'Threshold', dataIndex: 'threshold', render: (v) => `${v} items` },
     { title: 'Products', render: (_, row) => <Tag color="cyan">{productTypesLabel(row)}</Tag> },
     { title: 'Window', render: (_, row) => <Tag color={row.windowType === 'months' ? 'blue' : 'purple'}>{windowLabel(row)}</Tag> },
@@ -146,7 +145,7 @@ function TiersTab() {
             <Input placeholder="e.g. Tier 1" />
           </Form.Item>
           <Form.Item name="productTypes" label="Counts Toward" rules={[{ required: true, message: 'Pick at least one product type' }]}>
-            <Select mode="multiple" options={PRODUCT_TYPE_OPTIONS} placeholder="Select product types" />
+            <Select optionFilterProp="label" mode="multiple" options={PRODUCT_TYPE_OPTIONS} placeholder="Select product types" />
           </Form.Item>
           <Form.Item name="threshold" label="Items Required" rules={[{ required: true, message: 'Threshold is required' }]}>
             <InputNumber style={{ width: '100%' }} min={1} />
@@ -322,137 +321,6 @@ function MonthlyBreakdownTab() {
   );
 }
 
-function PartnerGuideTab() {
-  const [resources, setResources] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [open, setOpen] = useState(false);
-  const [editing, setEditing] = useState(null);
-  const [form] = Form.useForm();
-
-  const load = async () => {
-    setLoading(true);
-    try {
-      const { data } = await api.get('/promotions/resources');
-      setResources(data);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => { load(); }, []);
-
-  const openCreate = () => {
-    setEditing(null);
-    form.resetFields();
-    form.setFieldsValue({ isActive: true });
-    setOpen(true);
-  };
-
-  const openEdit = (resource) => {
-    setEditing(resource);
-    form.setFieldsValue(resource);
-    setOpen(true);
-  };
-
-  const onSubmit = async () => {
-    const values = await form.validateFields();
-    try {
-      if (editing) await api.put(`/promotions/resources/${editing._id}`, values);
-      else await api.post('/promotions/resources', values);
-      message.success(editing ? 'Resource updated' : 'Resource added');
-      setOpen(false);
-      load();
-    } catch (err) {
-      message.error(err.response?.data?.message || 'Save failed');
-    }
-  };
-
-  const toggleActive = async (resource) => {
-    try {
-      await api.put(`/promotions/resources/${resource._id}`, { isActive: !resource.isActive });
-      load();
-    } catch (err) {
-      message.error(err.response?.data?.message || 'Update failed');
-    }
-  };
-
-  const onDelete = async (id) => {
-    try {
-      await api.delete(`/promotions/resources/${id}`);
-      message.success('Resource deleted');
-      load();
-    } catch (err) {
-      message.error(err.response?.data?.message || 'Delete failed');
-    }
-  };
-
-  const columns = [
-    { title: 'Title', dataIndex: 'title', render: (v) => <span style={{ fontWeight: 600 }}>{v}</span> },
-    { title: 'Description', dataIndex: 'description', render: (v) => v || <Typography.Text type="secondary">—</Typography.Text> },
-    {
-      title: 'Video Link',
-      dataIndex: 'videoLink',
-      render: (v) => v ? <a href={v} target="_blank" rel="noopener noreferrer"><LinkOutlined /> Watch</a> : <Typography.Text type="secondary">—</Typography.Text>,
-    },
-    {
-      title: 'Docs Link',
-      dataIndex: 'docsLink',
-      render: (v) => v ? <a href={v} target="_blank" rel="noopener noreferrer"><LinkOutlined /> View</a> : <Typography.Text type="secondary">—</Typography.Text>,
-    },
-    {
-      title: 'Status',
-      render: (_, row) => (
-        <Switch checked={row.isActive} checkedChildren="Active" unCheckedChildren="Inactive" onChange={() => toggleActive(row)} />
-      ),
-    },
-    {
-      title: 'Actions',
-      render: (_, row) => (
-        <Space>
-          <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(row)}>Edit</Button>
-          <Popconfirm title="Delete this resource?" onConfirm={() => onDelete(row._id)}>
-            <Button size="small" danger icon={<DeleteOutlined />}>Delete</Button>
-          </Popconfirm>
-        </Space>
-      ),
-    },
-  ];
-
-  return (
-    <>
-      <Typography.Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
-        Training videos and guideline docs shown to agents on their Promotion page — how to use the portal and earn more incentive.
-      </Typography.Text>
-      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
-        <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>Add Resource</Button>
-      </div>
-      <div style={{ border: '1px solid #e2e8f0', borderRadius: 10, overflow: 'hidden' }}>
-        <Table size="small" rowKey="_id" loading={loading} dataSource={resources} columns={columns} locale={{ emptyText: 'No partner resources yet' }} scroll={{ x: 'max-content' }} />
-      </div>
-
-      <Modal title={editing ? 'Edit Resource' : 'Add Resource'} open={open} onCancel={() => setOpen(false)} onOk={onSubmit} okText="Save" destroyOnClose>
-        <Form form={form} layout="vertical">
-          <Form.Item name="title" label="Title" rules={[{ required: true, message: 'Title is required' }]}>
-            <Input placeholder="e.g. Getting Started as a Referral Partner" />
-          </Form.Item>
-          <Form.Item name="description" label="Description">
-            <Input.TextArea rows={2} placeholder="Short summary of what this covers" />
-          </Form.Item>
-          <Form.Item name="videoLink" label="Training Video Link" rules={[{ type: 'url', message: 'Enter a valid URL' }]}>
-            <Input placeholder="e.g. https://youtube.com/..." />
-          </Form.Item>
-          <Form.Item name="docsLink" label="Guideline Docs Link" rules={[{ type: 'url', message: 'Enter a valid URL' }]}>
-            <Input placeholder="e.g. https://drive.google.com/..." />
-          </Form.Item>
-          <Form.Item name="isActive" label="Status" valuePropName="checked">
-            <Switch checkedChildren="Active" unCheckedChildren="Inactive" />
-          </Form.Item>
-        </Form>
-      </Modal>
-    </>
-  );
-}
-
 function Promotions() {
   return (
     <>
@@ -462,8 +330,6 @@ function Promotions() {
           { key: 'tiers', label: 'Tiers', children: <TiersTab /> },
           { key: 'awards', label: 'Agent Achievements', children: <AwardsTab /> },
           { key: 'monthly', label: 'Monthly Breakdown', children: <MonthlyBreakdownTab /> },
-          { key: 'partnerGuide', label: 'Partner Guide', children: <PartnerGuideTab /> },
-          { key: 'saraGuide', label: 'Sara Guide', children: <SaraGuideTab /> },
         ]}
       />
     </>

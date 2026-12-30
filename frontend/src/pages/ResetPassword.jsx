@@ -41,6 +41,7 @@ export default function ResetPassword() {
   return (
     <div style={{
       minHeight: '100vh',
+      boxSizing: 'border-box',
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',

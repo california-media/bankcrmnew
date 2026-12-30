@@ -1,9 +1,12 @@
 import { Fragment, useEffect, useState } from 'react';
 import { Button, Table, Modal, Form, Input, Select, InputNumber, Space, Dropdown, Tag, message, Typography, Radio, Tooltip } from 'antd';
-import { PlusOutlined, DownloadOutlined, CheckOutlined, StopOutlined, DeleteOutlined, MinusCircleOutlined, EyeOutlined, MoreOutlined, ExclamationCircleFilled, SettingOutlined, EditOutlined, MessageOutlined } from '@ant-design/icons';
+import { PlusOutlined, DownloadOutlined, CheckOutlined, StopOutlined, DeleteOutlined, MinusCircleOutlined, EyeOutlined, MoreOutlined, ExclamationCircleFilled, SettingOutlined, EditOutlined, MessageOutlined, SearchOutlined } from '@ant-design/icons';
+import { useSearchParams } from 'react-router-dom';
 import api from '../../api/client';
+import { downloadInvoicePdf } from '../../utils/invoicePdf';
 import InvoiceNotesModal from '../../components/InvoiceNotesModal';
 import { aed } from '../../utils/dirham';
+import { matchesSearch } from '../../utils/search';
 
 const STATUS_COLORS = { unpaid: 'orange', paid: 'green', cancelled: 'default' };
 
@@ -17,6 +20,7 @@ const leadLineDescription = (lead) => {
 
 function Invoices() {
   const [invoices, setInvoices] = useState([]);
+  const [search, setSearch] = useState('');
   const [agencies, setAgencies] = useState([]);
   const [leads, setLeads] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -257,28 +261,24 @@ function Invoices() {
     });
   };
 
-  const downloadPdf = async (row) => {
-    try {
-      const res = await api.get(`/invoices/${row._id}/pdf`, { responseType: 'blob' });
-      const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${row.invoiceNumber}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(url);
-    } catch {
-      message.error('Download failed');
-    }
-  };
+  const downloadPdf = downloadInvoicePdf;
+
+  // ?edit=<invoiceId> (e.g. from the Invoice column on admin Leads) opens that
+  // invoice's edit form straight away, then drops the param.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const editParam = searchParams.get('edit');
+  useEffect(() => {
+    if (!editParam) return;
+    openEdit({ _id: editParam });
+    setSearchParams((prev) => { prev.delete('edit'); return prev; }, { replace: true });
+  }, [editParam]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const columns = [
     {
       title: 'Invoice #', dataIndex: 'invoiceNumber',
       render: (v, row) => (
         <Space size={6}>
-          <span style={{ fontWeight: 600 }}>{v}</span>
+          <span onClick={() => openEdit(row)} style={{ fontWeight: 600, cursor: 'pointer' }}>{v}</span>
           {/* Purple dot = this invoice has notes; click to open them. */}
           {row.comments?.length > 0 && (
             <Tooltip title={`${row.comments.length} note${row.comments.length > 1 ? 's' : ''} — click to open`}>
@@ -345,9 +345,15 @@ function Invoices() {
     },
   ];
 
+  const shownInvoices = invoices.filter((inv) => matchesSearch(
+    search, inv.invoiceNumber, inv.status, inv.agency?.name, inv.agency?.email,
+    inv.lead?.leadNumber, inv.lead?.customerName,
+    ...(inv.leads || []).flatMap((l) => [l.leadNumber, l.customerName]),
+  ));
+
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
         <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, color: '#0f172a' }}>Invoices</h2>
         <Space>
           <Button icon={<SettingOutlined />} onClick={openSettings}>Bank &amp; Notes Settings</Button>
@@ -355,8 +361,19 @@ function Invoices() {
         </Space>
       </div>
 
+      <div className="leads-filter-bar" style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
+        <Input
+          allowClear
+          placeholder="Search invoice #, agency, lead..."
+          prefix={<SearchOutlined />}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          style={{ width: 280, maxWidth: '100%', flexShrink: 1, borderRadius: 6 }}
+        />
+      </div>
+
       <div style={{ border: '1px solid #e2e8f0', borderRadius: 10, overflow: 'hidden' }}>
-        <Table size="small" rowKey="_id" loading={loading} dataSource={invoices} columns={columns} scroll={{ x: 'max-content' }} />
+        <Table size="small" rowKey="_id" loading={loading} dataSource={shownInvoices} columns={columns} scroll={{ x: 'max-content' }} />
       </div>
 
       <Modal title={editing ? `Edit Invoice ${editing.invoiceNumber}` : 'Create Invoice'} open={open} onCancel={() => setOpen(false)} onOk={onSubmit} okText={editing ? 'Save' : 'Create'} confirmLoading={saving} destroyOnClose width={640}>
@@ -405,21 +422,21 @@ function Invoices() {
                     <Form.Item {...rest} name={[name, 'leadNumber']} noStyle>
                       <Input type="hidden" />
                     </Form.Item>
-                    <Space align="baseline" wrap style={{ display: 'flex', marginBottom: 8 }}>
-                      <Form.Item {...rest} name={[name, 'customerName']} style={{ width: 160, marginBottom: 0 }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: 8, marginBottom: 8 }}>
+                      <Form.Item {...rest} name={[name, 'customerName']} style={{ flex: '1 1 140px', minWidth: 0, marginBottom: 0 }}>
                         <Input placeholder="Customer Name" />
                       </Form.Item>
-                      <Form.Item {...rest} name={[name, 'description']} rules={[{ required: true, message: 'Description required' }]} style={{ width: 200, marginBottom: 0 }}>
+                      <Form.Item {...rest} name={[name, 'description']} rules={[{ required: true, message: 'Description required' }]} style={{ flex: '1 1 140px', minWidth: 0, marginBottom: 0 }}>
                         <Input placeholder="Description" />
                       </Form.Item>
-                      <Form.Item {...rest} name={[name, 'qty']} rules={[{ required: true, message: 'Qty required' }]} initialValue={1} style={{ width: 70, marginBottom: 0 }}>
+                      <Form.Item {...rest} name={[name, 'qty']} rules={[{ required: true, message: 'Qty required' }]} initialValue={1} style={{ flex: '0 0 70px', marginBottom: 0 }}>
                         <InputNumber style={{ width: '100%' }} min={1} placeholder="Qty" />
                       </Form.Item>
-                      <Form.Item {...rest} name={[name, 'unitPrice']} rules={[{ required: true, message: 'Unit price required' }]} style={{ width: 140, marginBottom: 0 }}>
+                      <Form.Item {...rest} name={[name, 'unitPrice']} rules={[{ required: true, message: 'Unit price required' }]} style={{ flex: '1 1 110px', minWidth: 0, marginBottom: 0 }}>
                         <InputNumber style={{ width: '100%' }} min={0} placeholder="Unit Price" />
                       </Form.Item>
                       {fields.length > 1 && <MinusCircleOutlined onClick={() => removeLine(remove, name)} />}
-                    </Space>
+                    </div>
                     </Fragment>
                   ))}
                 </div>
@@ -451,7 +468,7 @@ function Invoices() {
             </Form.Item>
           </Space>
 
-          <Typography.Text strong>Bill To Details (optional)</Typography.Text>
+          <Typography.Text strong style={{ display: 'block' }}>Bill To Details (optional)</Typography.Text>
           <Space style={{ display: 'flex', marginTop: 8 }} wrap>
             <Form.Item name="billToName" style={{ width: 280, marginBottom: 8 }}>
               <Input placeholder="Agency Name (blank = agency's name)" />
@@ -522,12 +539,12 @@ function Invoices() {
             {(fields, { add, remove }) => (
               <div style={{ marginTop: 8 }}>
                 {fields.map(({ key, name, ...rest }) => (
-                  <Space key={key} align="baseline" style={{ display: 'flex', marginBottom: 8 }}>
-                    <Form.Item {...rest} name={name} rules={[{ required: true, message: 'Line cannot be empty' }]} style={{ width: 420, marginBottom: 0 }}>
+                  <div key={key} style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8 }}>
+                    <Form.Item {...rest} name={name} rules={[{ required: true, message: 'Line cannot be empty' }]} style={{ flex: 1, maxWidth: 420, minWidth: 0, marginBottom: 0 }}>
                       <Input placeholder="Bullet line" />
                     </Form.Item>
                     {fields.length > 1 && <MinusCircleOutlined onClick={() => remove(name)} />}
-                  </Space>
+                  </div>
                 ))}
                 <Button type="dashed" onClick={() => add('')} block>+ Add Line</Button>
               </div>

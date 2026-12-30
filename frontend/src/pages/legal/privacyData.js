@@ -488,11 +488,15 @@ export default {
         },
         {
           "type": "sub",
-          "text": "9.9 Super Agents (Referral Partners)"
+          "text": "9.9 Super Agents and Small Agencies (Referral Partners)"
         },
         {
           "type": "p",
           "text": "If you are a sub-agent, the Super Agent you are attached to can see your name, email address, mobile number and the leads you submit, together with the status of those leads and the commission the Super Agent earns on them. A Super Agent cannot see the customer's mobile number or email address on those leads, or your own commission. If a Super Agent's account is deactivated, its sub-agents are detached from it."
+        },
+        {
+          "type": "p",
+          "text": "If you are an agent of a Small Agency, that Small Agency can see your name, email address, mobile number and the leads you submit, together with the status of those leads, what it earns on them, and the amounts its agents receive per product. It cannot see the customer's mobile number or email address on those leads. If the Small Agency's account is deactivated, you are detached from it, and attached again if it is activated again and you have not joined another partner."
         },
         {
           "type": "p",

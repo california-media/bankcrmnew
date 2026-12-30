@@ -25,8 +25,8 @@ function VerifyEmail() {
   }, [user, navigate]);
 
   return (
-    <div style={{ minHeight: '100vh', display: 'flex', justifyContent: 'center', alignItems: 'center', background: '#f0f2f5' }}>
-      <Card style={{ width: 420, textAlign: 'center' }} styles={{ body: { padding: '48px 32px' } }}>
+    <div style={{ minHeight: '100vh', boxSizing: 'border-box', display: 'flex', justifyContent: 'center', alignItems: 'center', background: '#f0f2f5', padding: 16 }}>
+      <Card style={{ width: 420, maxWidth: '100%', textAlign: 'center' }} styles={{ body: { padding: '48px 32px' } }}>
         {!token && (
           <Alert type="error" message="Invalid verification link." />
         )}

@@ -8,6 +8,8 @@ import {
 import dayjs from 'dayjs';
 import * as XLSX from 'xlsx';
 import api from '../../api/client';
+import { effectiveStatus } from '../../utils/leadViews';
+import { PRODUCT_LABELS, PRODUCT_PIE_COLORS, countByProduct } from '../../utils/productTypes';
 
 const { useBreakpoint } = Grid;
 
@@ -23,8 +25,6 @@ const STATUS_TAG = {
   submitted: 'blue', under_review: 'gold', assigned: 'cyan',
   approved: 'green', rejected: 'red', disbursed: 'purple',
 };
-const PRODUCT_LABELS = { credit_card: 'Credit Card', loan: 'Loan' };
-const PIE_COLORS = ['#7C3AED', '#0EA5E9'];
 
 function AgencyReports() {
   const screens = useBreakpoint();
@@ -74,12 +74,13 @@ function AgencyReports() {
 
   const kpi = useMemo(() => {
     const total = filtered.length;
-    const disbursed = filtered.filter(l => l.status === 'disbursed').length;
+    // A clawed-back lead counts in Total only, never as approved / disbursed.
+    const disbursed = filtered.filter(l => effectiveStatus(l) === 'disbursed').length;
     return {
       total,
       submitted: filtered.filter(l => l.status === 'submitted').length,
       wip: filtered.filter(l => ['submitted', 'under_review', 'assigned'].includes(l.status)).length,
-      approved: filtered.filter(l => l.status === 'approved').length,
+      approved: filtered.filter(l => effectiveStatus(l) === 'approved').length,
       disbursed,
       rejected: filtered.filter(l => l.status === 'rejected').length,
       conversion: total ? ((disbursed / total) * 100).toFixed(1) : '0.0',
@@ -104,10 +105,7 @@ function AgencyReports() {
     return Object.entries(map).map(([name, count]) => ({ name, count }));
   }, [filtered]);
 
-  const byProduct = useMemo(() => [
-    { name: 'Credit Card', value: filtered.filter(l => l.productType === 'credit_card').length },
-    { name: 'Loan', value: filtered.filter(l => l.productType === 'loan').length },
-  ], [filtered]);
+  const byProduct = useMemo(() => countByProduct(filtered), [filtered]);
 
   const topBanks = useMemo(() => {
     const map = {};
@@ -141,7 +139,7 @@ function AgencyReports() {
         });
       }
       const row = map.get(key);
-      const s = l.status;
+      const s = effectiveStatus(l); // 'clawed_back' falls in no column
       if (['submitted', 'under_review', 'assigned'].includes(s)) row.newLead++;
       else if (s === 'approved') row.approved++;
       else if (s === 'rejected') row.rejected++;
@@ -268,12 +266,13 @@ function AgencyReports() {
             style={{ flex: isMobile ? '1 1 100%' : undefined }}
           />
           <Select
+            showSearch optionFilterProp="label"
             allowClear
             placeholder="All Stages"
             options={labelStatuses.map(s => ({ value: String(s._id), label: s.label }))}
             value={filterStage}
             onChange={setFilterStage}
-            style={{ minWidth: 160 }}
+            style={{ minWidth: 160, flex: isMobile ? '1 1 140px' : undefined }}
           />
           <Select
             placeholder="All Products"
@@ -281,7 +280,7 @@ function AgencyReports() {
             value={filterProduct}
             onChange={setFilterProduct}
             allowClear
-            style={{ width: 150 }}
+            style={{ width: isMobile ? undefined : 150, flex: isMobile ? '1 1 140px' : undefined }}
           />
           <Select
             showSearch
@@ -290,7 +289,7 @@ function AgencyReports() {
             value={filterBank}
             onChange={setFilterBank}
             allowClear
-            style={{ width: 160 }}
+            style={{ width: isMobile ? undefined : 160, flex: isMobile ? '1 1 140px' : undefined }}
             filterOption={(input, opt) => opt.label.toLowerCase().includes(input.toLowerCase())}
           />
           <Select
@@ -300,7 +299,7 @@ function AgencyReports() {
             value={filterAgent}
             onChange={setFilterAgent}
             allowClear
-            style={{ width: 160 }}
+            style={{ width: isMobile ? undefined : 160, flex: isMobile ? '1 1 140px' : undefined }}
             filterOption={(input, opt) => opt.label.toLowerCase().includes(input.toLowerCase())}
           />
           <Button icon={<ReloadOutlined />} onClick={resetFilters}>Reset</Button>
@@ -377,7 +376,7 @@ function AgencyReports() {
                   label={({ name, percent }) => percent > 0 ? `${name} ${(percent * 100).toFixed(0)}%` : ''}
                   labelLine={false}
                 >
-                  {byProduct.map((_, i) => <Cell key={i} fill={PIE_COLORS[i]} />)}
+                  {byProduct.map((_, i) => <Cell key={i} fill={PRODUCT_PIE_COLORS[i]} />)}
                 </Pie>
                 <Tooltip />
                 <Legend />
@@ -390,10 +389,10 @@ function AgencyReports() {
           <Card title="Top Banks" size="small" style={{ borderRadius: 12 }}>
             {topBanks.length ? (
               <ResponsiveContainer width="100%" height={240}>
-                <BarChart data={topBanks} layout="vertical" margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
+                <BarChart data={topBanks} layout="vertical" margin={{ top: 5, right: 10, left: 10, bottom: 5 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
                   <XAxis type="number" tick={{ fontSize: 11 }} allowDecimals={false} />
-                  <YAxis type="category" dataKey="name" tick={{ fontSize: 11 }} width={90} />
+                  <YAxis type="category" dataKey="name" tick={{ fontSize: 11 }} width={120} />
                   <Tooltip />
                   <Bar dataKey="count" fill="#1e40af" radius={[0, 4, 4, 0]} name="Leads" />
                 </BarChart>

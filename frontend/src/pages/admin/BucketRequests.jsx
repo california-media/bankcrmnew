@@ -9,9 +9,9 @@ import dayjs from 'dayjs';
 import * as XLSX from 'xlsx';
 import api from '../../api/client';
 import { aed } from '../../utils/dirham';
+import { ClawbackRepaidNote } from '../../utils/clawedBackTag';
+import { PrivateFileLink } from '../../components/PrivateFile';
 
-const API_BASE = import.meta.env.VITE_API_URL?.replace(/\/api$/, '') || 'http://localhost:5000';
-const UPLOADS_BASE = import.meta.env.VITE_UPLOADS_BASE || `${API_BASE}/uploads`;
 
 const STATUS_TAG = {
   pending:  <Tag color="gold">Pending</Tag>,
@@ -136,7 +136,12 @@ export default function BucketRequests() {
       title: 'Amount',
       dataIndex: 'amount',
       align: 'right',
-      render: (v) => <Typography.Text strong style={{ color: '#7C3AED' }}>{aed(v)}</Typography.Text>,
+      render: (v, row) => (
+        <div>
+          <Typography.Text strong style={{ color: '#7C3AED' }}>{aed(v)}</Typography.Text>
+          <ClawbackRepaidNote record={row} creditedAmount={row.status === 'approved' ? v : undefined} />
+        </div>
+      ),
     },
     {
       title: 'Note / Receipt',
@@ -144,14 +149,13 @@ export default function BucketRequests() {
         <Space direction="vertical" size={2}>
           {row.note && <span style={{ fontSize: 12, color: '#475569' }}>{row.note}</span>}
           {row.receiptFile && (
-            <a
-              href={`${UPLOADS_BASE}/receipts/${row.receiptFile}`}
-              target="_blank"
-              rel="noreferrer"
+            <PrivateFileLink
+              folder="receipts"
+              name={row.receiptFile}
               style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 4 }}
             >
               <PaperClipOutlined /> View receipt
-            </a>
+            </PrivateFileLink>
           )}
           {!row.note && !row.receiptFile && <span style={{ color: '#94a3b8', fontSize: 12 }}>—</span>}
         </Space>
@@ -211,7 +215,7 @@ export default function BucketRequests() {
 
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
         <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, color: '#0f172a' }}>Bucket Requests</h2>
         <div style={{ display: 'flex', gap: 8 }}>
           {tab === 'approved' && (

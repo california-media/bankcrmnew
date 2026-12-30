@@ -1,18 +1,23 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Table, Tag, Typography, Button, Input, Select, DatePicker, Row, Col, Space, message, Modal, Form, InputNumber, Tabs, Upload, Grid, Popconfirm, Popover, Tooltip } from 'antd';
-import { SearchOutlined, EditOutlined, UserAddOutlined, TableOutlined, AppstoreOutlined, UploadOutlined, DownloadOutlined } from '@ant-design/icons';
+import { SearchOutlined, EditOutlined, UserAddOutlined, TableOutlined, AppstoreOutlined, UploadOutlined, DownloadOutlined, RollbackOutlined } from '@ant-design/icons';
 
 const { useBreakpoint } = Grid;
 import dayjs from 'dayjs';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { useLeadView } from '../../utils/leadViews';
-import LeadViewBanner from '../../components/LeadViewBanner';
+import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { useSelector } from 'react-redux';
+import { useLeadView, effectiveStatus } from '../../utils/leadViews';
+import { isClawedBack, clawbackConfirmText, clawbackBlockedReason } from '../../utils/leadClawback';
+import ClawedBackTag, { ClawbackBlockedNote } from '../../utils/clawedBackTag';
+import LeadViewBanner from '../../components/LeadViewBanner';
 import api from '../../api/client';
+import consentOptions from '../../utils/consentOptions';
 import exportLeadsToExcel from '../../utils/exportLeadsExcel';
 import downloadLeadImportTemplate from '../../utils/importLeadsTemplate';
 import { ACTION_LABELS, getLoanActions, LOAN_MILESTONES } from '../../utils/loanActions';
-import { aed, aedText, aedSymbol } from '../../utils/dirham';
+import { loanCategoryLabel } from '../../utils/productTabs';
+import { aedText, aedSymbol } from '../../utils/dirham';
+import FinalLoanAmount from '../leads/FinalLoanAmount';
 
 const STATUSES = [
   { value: 'submitted', label: 'New Lead', color: 'blue' },
@@ -104,13 +109,13 @@ const buildWhatsAppUrl = (row) => {
 
 function AgencyLeads() {
   const navigate = useNavigate();
-  const { user } = useSelector((s) => s.auth);
-  // Coordinator ("all access except agent payment") — backend already
-  // strips commission fields for this account; hide the now-empty column
-  // too instead of showing a confusing "AED 0" for every row.
-  const hidePayout = user?.role === 'employee' && user?.employeeType === 'coordinator';
+  // This page is also served to Coordinator / Account Access employees; Undo Rejection is agency-only on the server.
+  const role = useSelector((s) => s.auth.user?.role);
+  const location = useLocation();
   const screens = useBreakpoint();
   const isMobile = !screens.md;
+  // Filter controls keep their fixed width on desktop; on phones they grow to fill each wrapped row.
+  const filterWidth = (w) => (isMobile ? { flex: `1 1 ${w}px` } : { width: w });
   const [leads, setLeads] = useState([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
@@ -139,6 +144,11 @@ function AgencyLeads() {
   const [loanEditLead, setLoanEditLead] = useState(null);
   const [loanForm] = Form.useForm();
 
+  // Clawback (agency owner): the list rows carry `clawback` ({ allowed, until, refund, paidByAgency, owe, netted, fromWallet, reason })
+  // from the server only for the owner, so employees never see the action. Same modal as Lead Detail.
+  // When it isn't allowed, `reason` says why (shown in place of the button).
+  const [clawback, setClawback] = useState({ lead: null, reason: '', saving: false });
+
   const [viewMode, setViewMode] = useState('table');
   const [empStatuses, setEmpStatuses] = useState([]);
   const [labelStatuses, setLabelStatuses] = useState([]);
@@ -162,6 +172,21 @@ function AgencyLeads() {
     }
   };
 
+  const confirmClawback = async () => {
+    const reason = clawback.reason.trim();
+    if (!clawback.lead || !reason || clawback.saving) return;
+    setClawback((c) => ({ ...c, saving: true }));
+    try {
+      await api.post(`/leads/${clawback.lead._id}/clawback`, { reason });
+      message.success('Lead clawed back');
+      setClawback({ lead: null, reason: '', saving: false });
+      load();
+    } catch (err) {
+      message.error(err.response?.data?.message || 'Could not claw back this lead. Please try again.');
+      setClawback((c) => ({ ...c, saving: false }));
+    }
+  };
+
   const undoApproval = (id) => {
     Modal.confirm({
       title: 'Undo approval?',
@@ -175,6 +200,25 @@ function AgencyLeads() {
           load();
         } catch (err) {
           message.error(err.response?.data?.message || 'Failed to undo approval');
+          throw err;
+        }
+      },
+    });
+  };
+
+  const undoRejection = (id) => {
+    Modal.confirm({
+      title: 'Undo rejection?',
+      content: 'The lead goes back to the stage it was in before it was rejected.',
+      okText: 'Undo rejection',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          await api.patch(`/leads/${id}/undo-rejection`);
+          message.success('Rejection undone');
+          load();
+        } catch (err) {
+          message.error(err.response?.data?.message || 'Failed to undo rejection');
           throw err;
         }
       },
@@ -292,6 +336,9 @@ function AgencyLeads() {
     setStatusModal({ open: true, leadId, status, label });
   };
 
+  const disbursedLoan = statusModal.status === 'disbursed'
+    && leads.find((l) => l._id === statusModal.leadId && l.productType === 'loan');
+
   const confirmStatusUpdate = async () => {
     setStatusSaving(true);
     try {
@@ -346,9 +393,10 @@ function AgencyLeads() {
   };
 
   const activeCount = leads.filter(l => !['approved', 'disbursed', 'rejected'].includes(l.status)).length;
-  const approvedCount = leads.filter(l => l.status === 'approved').length;
+  const approvedCount = leads.filter(l => effectiveStatus(l) === 'approved').length;
   const rejectedCount = leads.filter(l => l.status === 'rejected').length;
-  const archiveCount = leads.filter(l => l.status === 'disbursed').length;
+  const archiveCount = leads.filter(l => effectiveStatus(l) === 'disbursed').length;
+  const clawedBackCount = leads.filter(isClawedBack).length;
 
   const bankOptions = useMemo(() => {
     const seen = new Set();
@@ -374,12 +422,19 @@ function AgencyLeads() {
       if (view) {
         if (!view.match(l)) return false;
       } else if (!q) {
-        if (leadsTab === 'approved' && l.status !== 'approved') return false;
-        if (leadsTab === 'archive' && l.status !== 'disbursed') return false;
+        // A clawed-back lead (still approved / disbursed) sits only in the Clawed back tab.
+        if (leadsTab === 'approved' && effectiveStatus(l) !== 'approved') return false;
+        if (leadsTab === 'archive' && effectiveStatus(l) !== 'disbursed') return false;
+        if (leadsTab === 'clawed_back' && !isClawedBack(l)) return false;
         if (leadsTab === 'rejected' && l.status !== 'rejected') return false;
         if (leadsTab === 'active' && ['approved', 'disbursed', 'rejected'].includes(l.status)) return false;
       }
-      if (statusFilter && String(l.employeeStatus?._id) !== statusFilter) return false;
+      if (statusFilter) {
+        if (String(l.employeeStatus?._id) !== statusFilter) return false;
+        // An approved / rejected / disbursed lead is in that stage, whatever older
+        // stage label (e.g. "In Process") is still stored on it.
+        if (['approved', 'disbursed', 'rejected'].includes(l.status) && (l.employeeStatus?.label || '').toLowerCase() !== l.status) return false;
+      }
       if (productFilter && l.productType !== productFilter) return false;
       if (bankFilter && String(l.bank?._id) !== bankFilter) return false;
       if (employeeFilter) {
@@ -412,7 +467,7 @@ function AgencyLeads() {
       return (
         <div>
           <Typography.Text ellipsis={{ tooltip: name }} style={{ fontWeight: 600, fontSize: 11, display: 'block', maxWidth: 90 }}>{name}</Typography.Text>
-          <span style={{ fontSize: 10, color: '#94a3b8' }}>{row.loanProduct.loanCategory === 'mortgage' ? 'Mortgage' : row.loanProduct.loanCategory === 'business' ? 'Business' : 'Personal'}</span>
+          <span style={{ fontSize: 10, color: '#94a3b8' }}>{loanCategoryLabel(row.loanProduct.loanCategory)}</span>
         </div>
       );
     }
@@ -514,6 +569,8 @@ function AgencyLeads() {
             </div>
           ) : null
         );
+        // Clawed back wins over the approved / disbursed pill.
+        if (isClawedBack(row)) return <div><ClawedBackTag lead={row} />{badges}</div>;
         // Terminal states always show system status pill
         if (['approved', 'disbursed', 'rejected'].includes(row.status)) {
           const p = STATUS_PILL[row.status] || { bg: '#f1f5f9', border: '#e2e8f0', dot: '#94a3b8', text: '#475569', label: (row.status || '').toUpperCase() };
@@ -557,15 +614,13 @@ function AgencyLeads() {
       render: (_, row) => (
         <div onClick={(e) => e.stopPropagation()}>
           <Select
+            showSearch optionFilterProp="searchText"
             size="small"
             placeholder="Set consent"
             value={row.consentStatus?._id ? String(row.consentStatus._id) : undefined}
             onChange={(val) => updateConsentStatus(row._id, val)}
             style={{ width: '100%' }}
-            options={empStatuses.map((s) => ({
-              value: String(s._id),
-              label: <Tag color={s.color} style={{ margin: 0 }}>{s.label}</Tag>,
-            }))}
+            options={consentOptions(empStatuses, row.consentStatus)}
           />
         </div>
       ),
@@ -594,18 +649,6 @@ function AgencyLeads() {
       render: (v) => <span style={{ fontSize: 12, color: '#64748b' }}>{v ? relTime(v) : '—'}</span>,
     },
     {
-      key: 'payout',
-      title: <ColHead>Payout</ColHead>,
-      width: 110,
-      align: 'right',
-      render: (_, row) => (
-        <div style={{ textAlign: 'right' }}>
-          <div style={{ fontWeight: 700, fontSize: 13, color: row.commissionStatus === 'paid' ? '#16a34a' : '#7C3AED' }}>{aed(row.grossCommission)}</div>
-          {row.commissionStatus === 'paid' && <div style={{ fontSize: 10, color: '#16a34a', fontWeight: 600 }}>PAID</div>}
-        </div>
-      ),
-    },
-    {
       title: <ColHead>Actions</ColHead>,
       width: 200,
       render: (_, row) => {
@@ -624,10 +667,17 @@ function AgencyLeads() {
           milestoneButtons = loanActions.buttons;
           canDisburse = loanActions.canDisburse;
         }
-        const canUndo = row.status === 'approved';
-        if (!canApprove && !milestoneButtons.length && !canDisburse && !canEditLoan && !canReject && !canUndo) return null;
+        const canUndo = row.status === 'approved' && role === 'agency';
+        const canUndoReject = row.status === 'rejected' && role === 'agency';
+        const canClawback = !!row.clawback?.allowed;
+        const clawbackBlocked = clawbackBlockedReason(row);
+        // The backend refuses every change on a clawed-back lead: only its tag is left.
+        if (isClawedBack(row)) return <span onClick={(e) => e.stopPropagation()}><ClawedBackTag lead={row} /></span>;
+        if (!canApprove && !milestoneButtons.length && !canDisburse && !canEditLoan && !canReject && !canUndo && !canUndoReject && !canClawback && !clawbackBlocked) return null;
         return (
           <Space size={4} wrap onClick={(e) => e.stopPropagation()}>
+            {canClawback && <Button size="small" danger icon={<RollbackOutlined />} onClick={() => setClawback({ lead: row, reason: '', saving: false })}>Clawback</Button>}
+            {clawbackBlocked && <ClawbackBlockedNote reason={clawbackBlocked} />}
             {canApprove && <Button size="small" type="primary" onClick={() => openStatusModal(row._id, 'approved', 'Approved')}>Approve</Button>}
             {milestoneButtons.map((b) => (
               <Button key={b.type} size="small" onClick={() => openActionModal(row._id, b.type)}>{b.label}</Button>
@@ -636,11 +686,12 @@ function AgencyLeads() {
             {canEditLoan && <Button size="small" icon={<EditOutlined />} onClick={() => openLoanEdit(row)} />}
             {canReject && <Button size="small" danger onClick={() => openStatusModal(row._id, 'rejected', 'Rejected')}>Reject</Button>}
             {canUndo && <Button size="small" onClick={() => undoApproval(row._id)}>Undo Approval</Button>}
+            {canUndoReject && <Button size="small" onClick={() => undoRejection(row._id)}>Undo Rejection</Button>}
           </Space>
         );
       },
     },
-  ].filter((c) => !(hidePayout && c.key === 'payout'));
+  ];
 
   const selectedLeads = leads.filter((l) => selectedRowKeys.includes(l._id));
   const canBulkApprove = selectedLeads.length > 0 && selectedLeads.every((l) => ['submitted', 'under_review', 'assigned'].includes(l.status));
@@ -700,7 +751,7 @@ function AgencyLeads() {
         )}
       </Modal>
 
-      <div className="leads-filter-bar" style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 12, flexWrap: isMobile ? 'wrap' : 'nowrap', overflowX: isMobile ? 'visible' : 'auto' }}>
+      <div className="leads-filter-bar" style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
         <Input
           allowClear
           placeholder="Search client or lead ID..."
@@ -710,12 +761,13 @@ function AgencyLeads() {
           style={{ width: isMobile ? '100%' : 200, minWidth: 140, borderRadius: 6 }}
         />
         <Select
+          showSearch optionFilterProp="label"
           allowClear
           placeholder="All Stages"
           value={statusFilter}
           onChange={setStatusFilter}
           options={labelStatuses.map((s) => ({ value: String(s._id), label: s.label }))}
-          style={{ width: 130, minWidth: 110, borderRadius: 6 }}
+          style={{ ...filterWidth(130), minWidth: 110, borderRadius: 6 }}
         />
         <Select
           allowClear
@@ -723,7 +775,7 @@ function AgencyLeads() {
           value={productFilter}
           onChange={setProductFilter}
           options={PRODUCTS}
-          style={{ width: 130, minWidth: 110, borderRadius: 6 }}
+          style={{ ...filterWidth(130), minWidth: 110, borderRadius: 6 }}
         />
         <Select
           allowClear
@@ -733,7 +785,7 @@ function AgencyLeads() {
           onChange={setBankFilter}
           options={bankOptions}
           filterOption={(input, opt) => opt.label.toLowerCase().includes(input.toLowerCase())}
-          style={{ width: 150, minWidth: 120, borderRadius: 6 }}
+          style={{ ...filterWidth(150), minWidth: 120, borderRadius: 6 }}
         />
         <Select
           allowClear
@@ -743,7 +795,7 @@ function AgencyLeads() {
           onChange={setEmployeeFilter}
           options={employees.filter(e => e.isActive).map(e => ({ value: String(e._id), label: e.name || e.email }))}
           filterOption={(input, opt) => opt.label.toLowerCase().includes(input.toLowerCase())}
-          style={{ width: 150, minWidth: 120, borderRadius: 6 }}
+          style={{ ...filterWidth(150), minWidth: 120, borderRadius: 6 }}
         />
         <Select
           allowClear
@@ -753,13 +805,13 @@ function AgencyLeads() {
           onChange={setAgentFilter}
           options={agentOptions}
           filterOption={(input, opt) => opt.label.toLowerCase().includes(input.toLowerCase())}
-          style={{ width: 150, minWidth: 120, borderRadius: 6 }}
+          style={{ ...filterWidth(150), minWidth: 120, borderRadius: 6 }}
         />
         <DatePicker.RangePicker
           value={dateRange}
           onChange={setDateRange}
           allowClear
-          style={{ width: 210, minWidth: 190, borderRadius: 6 }}
+          style={{ ...filterWidth(210), minWidth: 190, borderRadius: 6 }}
         />
         <Select
           allowClear
@@ -772,7 +824,7 @@ function AgencyLeads() {
             { value: 'activated', label: 'Activated' },
             { value: 'spent', label: 'Spent' },
           ]}
-          style={{ width: 150, minWidth: 130, borderRadius: 6 }}
+          style={{ ...filterWidth(150), minWidth: 130, borderRadius: 6 }}
         />
         {(search || statusFilter || productFilter || bankFilter || employeeFilter || agentFilter || dateRange || milestoneFilter) && (
           <Button size="small" type="text" style={{ color: '#7C3AED', flexShrink: 0 }} onClick={() => { setSearch(''); setStatusFilter(undefined); setProductFilter(undefined); setBankFilter(undefined); setEmployeeFilter(undefined); setAgentFilter(undefined); setDateRange(null); setMilestoneFilter(undefined); }}>
@@ -832,6 +884,7 @@ function AgencyLeads() {
             {canBulkDisburse && (
               <Popconfirm
                 title={`Disburse ${selectedRowKeys.length} lead(s)?`}
+                description={selectedLeads.some((l) => l.productType === 'loan') ? 'Loan amounts cannot be changed afterwards.' : undefined}
                 onConfirm={() => bulkUpdateStatus('disbursed', 'Disbursed', ['approved'])}
               >
                 <Button type="primary" style={{ background: '#7e22ce', borderColor: '#7e22ce' }}>
@@ -852,6 +905,7 @@ function AgencyLeads() {
           { key: 'active', label: `Active (${activeCount})` },
           { key: 'approved', label: `Approved (${approvedCount})` },
           { key: 'archive', label: `Disbursed (${archiveCount})` },
+          ...(clawedBackCount ? [{ key: 'clawed_back', label: `Clawed back (${clawedBackCount})` }] : []),
           { key: 'rejected', label: `Rejected (${rejectedCount})` },
         ]}
       />
@@ -864,8 +918,9 @@ function AgencyLeads() {
             loading={loading}
             dataSource={filtered}
             columns={columns}
-            rowSelection={{ selectedRowKeys, onChange: setSelectedRowKeys }}
-            onRow={(row) => ({ onClick: () => navigate(`/agency/leads/${row._id}`), style: { cursor: 'pointer' } })}
+            // Clawed-back leads can't be changed, so they stay out of the bulk actions.
+            rowSelection={{ selectedRowKeys, onChange: setSelectedRowKeys, getCheckboxProps: (row) => ({ disabled: isClawedBack(row) }) }}
+            onRow={(row) => ({ onClick: () => navigate(`/agency/leads/${row._id}`, { state: { from: location.pathname + location.search } }), style: { cursor: 'pointer' } })}
             pagination={{ pageSize: 15, showSizeChanger: false }}
             tableLayout="fixed"
             scroll={{ x: 'max-content' }}
@@ -876,10 +931,10 @@ function AgencyLeads() {
           {filtered.map((row) => {
             const statusMeta = STATUSES.find((x) => x.value === row.status);
             return (
-              <Col key={row._id} xs={24} sm={12} lg={8}>
+              <Col key={row._id} xs={24} sm={12} lg={8} xxl={6}>
                 <div
                   className="lead-card"
-                  onClick={() => navigate(`/agency/leads/${row._id}`)}
+                  onClick={() => navigate(`/agency/leads/${row._id}`, { state: { from: location.pathname + location.search } })}
                   style={{
                     cursor: 'pointer', height: '100%', borderRadius: 14,
                     border: '1px solid #ede9fe', background: '#fafbff',
@@ -893,7 +948,9 @@ function AgencyLeads() {
                       <span style={{ fontFamily: 'monospace', fontSize: 11, color: '#94a3b8' }}>
                         {row.leadNumber || '—'}
                       </span>
-                      <Tag color={statusMeta?.color} style={{ margin: 0, fontSize: 10 }}>{statusMeta?.label || row.status}</Tag>
+                      {isClawedBack(row)
+                        ? <ClawedBackTag lead={row} style={{ fontSize: 10 }} />
+                        : <Tag color={statusMeta?.color} style={{ margin: 0, fontSize: 10 }}>{statusMeta?.label || row.status}</Tag>}
                     </div>
 
                     {/* Customer */}
@@ -959,12 +1016,17 @@ function AgencyLeads() {
                         milestoneButtons = loanActions.buttons;
                         canDisburse = loanActions.canDisburse;
                       }
-                      const hasActions  = canApprove || milestoneButtons.length > 0 || canDisburse || canEditLoan || canReject;
+                      const canClawback = !!row.clawback?.allowed;
+                      const clawbackBlocked = clawbackBlockedReason(row);
+                      // A clawed-back lead has no actions (the backend refuses them); the header shows its tag.
+                      const hasActions  = !isClawedBack(row) && (canApprove || milestoneButtons.length > 0 || canDisburse || canEditLoan || canReject || canClawback || !!clawbackBlocked);
                       return (
                         <div style={{ borderTop: '1px solid #f0f0f8', paddingTop: 8, marginTop: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                           <span style={{ fontSize: 11, color: '#94a3b8' }}>{relTime(row.updatedAt || row.createdAt)}</span>
                           {hasActions && (
                             <Space size={4} onClick={(e) => e.stopPropagation()}>
+                              {canClawback && <Button size="small" danger icon={<RollbackOutlined />} onClick={() => setClawback({ lead: row, reason: '', saving: false })}>Clawback</Button>}
+                              {clawbackBlocked && <ClawbackBlockedNote reason={clawbackBlocked} />}
                               {canApprove && <Button size="small" type="primary" onClick={() => openStatusModal(row._id, 'approved', 'Approved')}>Approve</Button>}
                               {milestoneButtons.map((b) => (
                                 <Button key={b.type} size="small" onClick={() => openActionModal(row._id, b.type)}>{b.label}</Button>
@@ -1022,10 +1084,11 @@ function AgencyLeads() {
         open={statusModal.open}
         onCancel={() => setStatusModal({ open: false, leadId: null, status: null, label: '' })}
         onOk={confirmStatusUpdate}
-        okText="Confirm"
+        okText={disbursedLoan ? 'Yes, mark disbursed' : 'Confirm'}
         confirmLoading={statusSaving}
         destroyOnClose
       >
+        {disbursedLoan && <FinalLoanAmount lead={disbursedLoan} />}
         <Form form={statusNoteForm} layout="vertical">
           <Form.Item name="note" label="Note (optional)">
             <Input.TextArea rows={3} placeholder="Add a note for this stage update..." />
@@ -1078,6 +1141,7 @@ function AgencyLeads() {
               return (
                 <Form.Item name="employeeId" label="Employee" rules={[{ required: true, message: 'Select an employee' }]}>
                   <Select
+                    showSearch optionFilterProp="label"
                     placeholder="Select employee"
                     options={opts}
                     style={{ width: '100%' }}
@@ -1087,6 +1151,44 @@ function AgencyLeads() {
             }}
           </Form.Item>
         </Form>
+      </Modal>
+
+      {/* Clawback modal (agency owner), same wording as Lead Detail */}
+      <Modal
+        title="Clawback this card?"
+        open={!!clawback.lead}
+        onCancel={() => !clawback.saving && setClawback({ lead: null, reason: '', saving: false })}
+        onOk={confirmClawback}
+        okText="Clawback"
+        okButtonProps={{ danger: true, disabled: !clawback.reason.trim() }}
+        confirmLoading={clawback.saving}
+        destroyOnClose
+        width={440}
+      >
+        {clawback.lead && (
+          <>
+            <div style={{ fontSize: 12, color: '#64748b', marginBottom: 8 }}>
+              {clawback.lead.customerName}{clawback.lead.leadNumber ? ` · ${clawback.lead.leadNumber}` : ''}
+            </div>
+            <div style={{ fontSize: 13, color: '#334155', marginBottom: 6 }}>
+              {clawbackConfirmText(clawback.lead.clawback)}
+            </div>
+            {clawback.lead.clawback?.until && (
+              <div style={{ fontSize: 12, color: '#94a3b8', marginBottom: 12 }}>
+                Clawback allowed until {new Date(clawback.lead.clawback.until).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' })}
+              </div>
+            )}
+          </>
+        )}
+        <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Reason</div>
+        <Input.TextArea
+          rows={3}
+          maxLength={300}
+          showCount
+          placeholder="e.g. Customer closed the card"
+          value={clawback.reason}
+          onChange={(e) => setClawback((c) => ({ ...c, reason: e.target.value }))}
+        />
       </Modal>
     </>
   );

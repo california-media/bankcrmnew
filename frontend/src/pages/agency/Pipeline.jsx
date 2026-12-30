@@ -1,10 +1,13 @@
 import { useEffect, useState, useMemo } from 'react';
-import { Spin, message, Segmented, Select } from 'antd';
-import { CreditCardOutlined, BankOutlined } from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
+import { Spin, message, Segmented, Select, Input } from 'antd';
+import { CreditCardOutlined, BankOutlined, SearchOutlined, WalletOutlined } from '@ant-design/icons';
+import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import api from '../../api/client';
 import { aed } from '../../utils/dirham';
+import { matchesSearch } from '../../utils/search';
+import { isClawedBack } from '../../utils/leadClawback';
+import ClawedBackTag from '../../utils/clawedBackTag';
 
 const relTime = (date) => {
   const diff = Date.now() - new Date(date);
@@ -56,7 +59,7 @@ function uniq(arr, key) {
 
 function LeadCard({ lead, onClick }) {
   const isLoan = lead.productType === 'loan';
-  const productName = isLoan
+  const productName = lead.productType === 'account' ? (lead.accountProduct?.name || 'Account') : isLoan
     ? (lead.loanProduct?.loanCategory
         ? (PRODUCT_TYPE_LABELS[lead.loanProduct.loanCategory] || lead.loanProduct.loanCategory.toUpperCase())
         : 'LOAN')
@@ -65,6 +68,8 @@ function LeadCard({ lead, onClick }) {
   const amount = isLoan && lead.loanAmount ? aed(lead.loanAmount) : null;
   const commission = lead.grossCommission > 0 ? aed(lead.grossCommission) : null;
   const leadNum = lead.leadNumber || `LD-${String(lead._id).slice(-6)}`;
+  // A clawed-back lead stays in its stage column; the card says so and its reward is struck out.
+  const clawed = isClawedBack(lead);
 
   return (
     <div
@@ -106,9 +111,12 @@ function LeadCard({ lead, onClick }) {
       </div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #f1f5f9', paddingTop: 8 }}>
         <span style={{ fontSize: 11, color: '#94a3b8' }}>{relTime(lead.updatedAt)}</span>
-        {commission && (
-          <span style={{ fontSize: 12, fontWeight: 700, color: '#7C3AED' }}>{commission}</span>
-        )}
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          {clawed && <ClawedBackTag lead={lead} style={{ fontSize: 10 }} />}
+          {commission && (
+            <span style={{ fontSize: 12, fontWeight: 700, ...(clawed ? { color: '#94a3b8', textDecoration: 'line-through' } : { color: '#7C3AED' }) }}>{commission}</span>
+          )}
+        </span>
       </div>
     </div>
   );
@@ -116,6 +124,7 @@ function LeadCard({ lead, onClick }) {
 
 export default function Pipeline() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { user } = useSelector((s) => s.auth);
   const role = user?.role;
   // Agency Coordinator/Account Access are role 'employee' but need the
@@ -128,10 +137,19 @@ export default function Pipeline() {
   const [columns, setColumns] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  const [productType, setProductType] = useState('credit_card');
+  // Product type kept in the URL (?type=) so Back from a lead lands on the same type.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [productType, setProductTypeState] = useState(searchParams.get('type') || 'credit_card');
+  const setProductType = (t) => {
+    setProductTypeState(t);
+    const next = new URLSearchParams(searchParams);
+    next.set('type', t);
+    setSearchParams(next, { replace: true });
+  };
   const [bankFilter, setBankFilter]     = useState(null);
   const [agentFilter, setAgentFilter]   = useState(null);
   const [agencyFilter, setAgencyFilter] = useState(null);
+  const [search, setSearch] = useState('');
 
   useEffect(() => {
     const init = async () => {
@@ -179,13 +197,14 @@ export default function Pipeline() {
       if (bankFilter   && l.bank?._id !== bankFilter) return false;
       if (agentFilter  && (l.agent?._id  || l.agent)  !== agentFilter)  return false;
       if (agencyFilter && (l.agency?._id || l.agency) !== agencyFilter) return false;
+      if (!matchesSearch(search, l.customerName, l.leadNumber, l.phone, l.bank?.name, l.agent?.name, l.agency?.name)) return false;
       return true;
     });
-  }, [leads, productType, bankFilter, agentFilter, agencyFilter]);
+  }, [leads, productType, bankFilter, agentFilter, agencyFilter, search]);
 
   const getColId = (lead) => lead.employeeStatus?._id || '__none__';
   const leadsForCol = (colId) => filtered.filter((l) => getColId(l) === colId);
-  // Leads with no stage are counted in the Credit Card / Loan totals but sit in no stage column,
+  // Leads with no stage are counted in the Credit Card / Loan / Account totals but sit in no stage column,
   // so show them in a grey "No stage" column at the end; the columns then add up to the totals.
   const boardColumns = filtered.some((l) => getColId(l) === '__none__')
     ? [...columns, { _id: '__none__', label: 'No stage', color: 'default' }]
@@ -193,6 +212,7 @@ export default function Pipeline() {
 
   const creditCardCount = leads.filter((l) => l.productType === 'credit_card').length;
   const loanCount       = leads.filter((l) => l.productType === 'loan').length;
+  const accountCount    = leads.filter((l) => l.productType === 'account').length;
 
   if (loading) {
     return (
@@ -207,7 +227,16 @@ export default function Pipeline() {
       {/* Filter bar */}
       <div className="leads-filter-bar" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14, flexShrink: 0, flexWrap: 'wrap', gap: 8 }}>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <Input
+            allowClear
+            placeholder="Search client, lead ID, phone..."
+            prefix={<SearchOutlined />}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            style={{ width: 240, maxWidth: '100%', borderRadius: 6 }}
+          />
           <Select
+            showSearch optionFilterProp="label"
             allowClear
             placeholder="All Banks"
             value={bankFilter}
@@ -217,6 +246,7 @@ export default function Pipeline() {
           />
           {role !== 'employee' && (
             <Select
+              showSearch optionFilterProp="label"
               allowClear
               placeholder="All Agents"
               value={agentFilter}
@@ -227,6 +257,7 @@ export default function Pipeline() {
           )}
           {role === 'admin' && (
             <Select
+              showSearch optionFilterProp="label"
               allowClear
               placeholder="All Agencies"
               value={agencyFilter}
@@ -235,9 +266,9 @@ export default function Pipeline() {
               style={{ minWidth: 160 }}
             />
           )}
-          {(bankFilter || agentFilter || agencyFilter) && (
+          {(bankFilter || agentFilter || agencyFilter || search) && (
             <button
-              onClick={() => { setBankFilter(null); setAgentFilter(null); setAgencyFilter(null); }}
+              onClick={() => { setBankFilter(null); setAgentFilter(null); setAgencyFilter(null); setSearch(''); }}
               style={{ fontSize: 12, color: '#7C3AED', background: 'none', border: 'none', cursor: 'pointer', padding: '0 4px', fontWeight: 500 }}
             >
               Clear
@@ -273,6 +304,18 @@ export default function Pipeline() {
                 </span>
               ),
             },
+            {
+              value: 'account',
+              label: (
+                <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <WalletOutlined />
+                  Account
+                  <span style={{ fontSize: 10, fontWeight: 700, background: '#fef3c7', color: '#b45309', borderRadius: 999, padding: '0 6px', marginLeft: 2 }}>
+                    {accountCount}
+                  </span>
+                </span>
+              ),
+            },
           ]}
         />
       </div>
@@ -297,9 +340,11 @@ export default function Pipeline() {
             <div
               key={colId}
               style={{
+                // Fixed 270px columns scroll sideways on small screens; on wide
+                // screens they grow (up to 360px) to use the free space.
+                flex: '1 0 270px',
                 minWidth: 270,
-                width: 270,
-                flexShrink: 0,
+                maxWidth: 360,
                 display: 'flex',
                 flexDirection: 'column',
                 height: '100%',
@@ -371,7 +416,7 @@ export default function Pipeline() {
                   <LeadCard
                     key={lead._id}
                     lead={lead}
-                    onClick={() => navigate(`${leadPath}/${lead._id}`)}
+                    onClick={() => navigate(`${leadPath}/${lead._id}`, { state: { from: location.pathname + location.search } })}
                   />
                 ))}
                 {colLeads.length === 0 && (

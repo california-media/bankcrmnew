@@ -1,17 +1,25 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Table, Tag, Typography, Input, Select, DatePicker, Space, Button, Tabs, Tooltip, Popover, Card, Row, Col, ConfigProvider, Upload, Modal, Form, InputNumber, Popconfirm, message, Grid } from 'antd';
-import { SearchOutlined, TableOutlined, AppstoreOutlined, UploadOutlined, DownloadOutlined, DeleteOutlined, CheckOutlined, CloseOutlined, DollarOutlined, EditOutlined } from '@ant-design/icons';
+import { Table, Tag, Typography, Input, Select, DatePicker, Space, Button, Tabs, Tooltip, Popover, Card, Row, Col, ConfigProvider, Upload, Modal, Form, InputNumber, Popconfirm, message, Grid, Dropdown } from 'antd';
+import { SearchOutlined, TableOutlined, AppstoreOutlined, UploadOutlined, DownloadOutlined, DeleteOutlined, CheckOutlined, CloseOutlined, DollarOutlined, EditOutlined, EyeOutlined, MessageOutlined, StopOutlined, MoreOutlined, ExclamationCircleFilled } from '@ant-design/icons';
 
 const { useBreakpoint } = Grid;
 import dayjs from 'dayjs';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { useLeadView } from '../../utils/leadViews';
+import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
+import { useLeadView, effectiveStatus } from '../../utils/leadViews';
+import { isClawedBack } from '../../utils/leadClawback';
+import ClawedBackTag from '../../utils/clawedBackTag';
 import LeadViewBanner from '../../components/LeadViewBanner';
 import api from '../../api/client';
+import consentOptions from '../../utils/consentOptions';
+import InvoiceNotesModal from '../../components/InvoiceNotesModal';
+import { downloadInvoicePdf } from '../../utils/invoicePdf';
 import exportLeadsToExcel from '../../utils/exportLeadsExcel';
 import downloadLeadImportTemplate from '../../utils/importLeadsTemplate';
 import { LOAN_MILESTONES, ACTION_LABELS, getLoanActions } from '../../utils/loanActions';
+import { loanCategoryLabel } from '../../utils/productTabs';
 import { aed, aedSymbol } from '../../utils/dirham';
+import { isOwnLead, leadAgent, personName } from '../../utils/leadPartner';
+import FinalLoanAmount from '../leads/FinalLoanAmount';
 
 const STATUSES = [
   { value: 'draft', label: 'Draft', color: 'default' },
@@ -60,8 +68,17 @@ const StatusPill = ({ status }) => {
   );
 };
 
+// On a small agency's own lead the agent is the agency.
+const AgentName = ({ row }) => (
+  <div style={{ fontSize: 12, color: '#334155' }}>
+    <div style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{isOwnLead(row) ? personName(leadAgent(row)) : row.agent?.name || '—'}</div>
+    {isOwnLead(row) && <div style={{ fontSize: 11, color: '#94a3b8' }}>Small Agency</div>}
+  </div>
+);
+
 function AdminLeads() {
   const navigate = useNavigate();
+  const location = useLocation();
   const screens = useBreakpoint();
   const isMobile = !screens.md;
   const [leads, setLeads] = useState([]);
@@ -94,6 +111,64 @@ function AdminLeads() {
   const [loanForm] = Form.useForm();
   const [selectedRowKeys, setSelectedRowKeys] = useState([]);
 
+  // leadId -> invoices raised for it (single-lead, multi-lead, or as a line item)
+  const [invoicesByLead, setInvoicesByLead] = useState({});
+  const loadInvoices = () => api.get('/invoices').then(({ data }) => {
+    const map = {};
+    for (const inv of data) {
+      const ids = new Set();
+      if (inv.lead) ids.add(String(inv.lead._id || inv.lead));
+      (inv.leads || []).forEach((l) => l && ids.add(String(l._id || l)));
+      (inv.lineItems || []).forEach((li) => li.lead && ids.add(String(li.lead._id || li.lead)));
+      ids.forEach((id) => { (map[id] ||= []).push(inv); });
+    }
+    setInvoicesByLead(map);
+  }).catch(() => {});
+
+  // Same actions as the ⋯ menu on the admin Invoices page.
+  const [invoiceNotesFor, setInvoiceNotesFor] = useState(null);
+  const onInvoiceNotesUpdated = (id, comments) => {
+    setInvoicesByLead((prev) => Object.fromEntries(Object.entries(prev).map(([leadId, list]) => [
+      leadId, list.map((inv) => (inv._id === id ? { ...inv, comments } : inv)),
+    ])));
+    setInvoiceNotesFor((prev) => (prev && prev._id === id ? { ...prev, comments } : prev));
+  };
+  const setInvoiceStatus = async (inv, status) => {
+    try {
+      await api.put(`/invoices/${inv._id}/status`, { status });
+      message.success(`Invoice ${inv.invoiceNumber} marked ${status}`);
+      loadInvoices();
+    } catch (err) {
+      message.error(err.response?.data?.message || 'Update failed');
+    }
+  };
+  const confirmDeleteInvoice = (inv) => {
+    Modal.confirm({
+      title: `Delete invoice ${inv.invoiceNumber}?`,
+      icon: <ExclamationCircleFilled />,
+      okText: 'Delete',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          await api.delete(`/invoices/${inv._id}`);
+          message.success('Invoice deleted');
+          loadInvoices();
+        } catch (err) {
+          message.error(err.response?.data?.message || 'Delete failed');
+        }
+      },
+    });
+  };
+  const onInvoiceMenuClick = (inv, key) => {
+    if (key === 'view') window.open(`/invoices/${inv._id}/view`, '_blank');
+    else if (key === 'pdf') downloadInvoicePdf(inv);
+    else if (key === 'edit') navigate(`/admin/invoices?edit=${inv._id}`);
+    else if (key === 'notes') setInvoiceNotesFor(inv);
+    else if (key === 'paid') setInvoiceStatus(inv, 'paid');
+    else if (key === 'cancel') setInvoiceStatus(inv, 'cancelled');
+    else if (key === 'delete') confirmDeleteInvoice(inv);
+  };
+
   const load = async () => {
     setLoading(true);
     try {
@@ -123,6 +198,25 @@ function AdminLeads() {
     });
   };
 
+  const undoRejection = (id) => {
+    Modal.confirm({
+      title: 'Undo rejection?',
+      content: 'The lead goes back to the stage it was in before it was rejected.',
+      okText: 'Undo rejection',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          await api.patch(`/leads/${id}/undo-rejection`);
+          message.success('Rejection undone');
+          load();
+        } catch (err) {
+          message.error(err.response?.data?.message || 'Failed to undo rejection');
+          throw err;
+        }
+      },
+    });
+  };
+
   const deleteLead = async (id) => {
     try {
       await api.delete(`/leads/${id}/admin-delete`);
@@ -137,6 +231,9 @@ function AdminLeads() {
     statusNoteForm.resetFields();
     setStatusModal({ open: true, leadId, status, label });
   };
+
+  const disbursedLoan = statusModal.status === 'disbursed'
+    && leads.find((l) => l._id === statusModal.leadId && l.productType === 'loan');
 
   const confirmStatusUpdate = async () => {
     setStatusSaving(true);
@@ -175,6 +272,7 @@ function AdminLeads() {
 
   useEffect(() => {
     load();
+    loadInvoices();
     api.get('/employee-statuses?statusType=lead_label').then((r) => setLabelStatuses(r.data.filter((s) => s.isActive))).catch(() => {});
     api.get('/employee-statuses?statusType=whatsapp_consent').then((r) => setEmpStatuses(r.data.filter((s) => s.isActive))).catch(() => {});
   }, []);
@@ -289,10 +387,11 @@ function AdminLeads() {
   };
 
   const activeCount = leads.filter(l => !['approved', 'disbursed', 'rejected'].includes(l.status) && !l.isReferral).length;
-  const approvedCount = leads.filter(l => l.status === 'approved').length;
+  const approvedCount = leads.filter(l => effectiveStatus(l) === 'approved').length;
   const rejectedCount = leads.filter(l => l.status === 'rejected').length;
-  const archiveCount = leads.filter(l => l.status === 'disbursed').length;
+  const archiveCount = leads.filter(l => effectiveStatus(l) === 'disbursed').length;
   const referralCount = leads.filter(l => l.isReferral && !['approved', 'disbursed', 'rejected'].includes(l.status)).length;
+  const clawedBackCount = leads.filter(isClawedBack).length;
 
   const bankOptions = useMemo(() => {
     const seen = new Set();
@@ -314,7 +413,7 @@ function AdminLeads() {
     const seen = new Set();
     return leads
       .filter((l) => l.agent?._id && !seen.has(String(l.agent._id)) && seen.add(String(l.agent._id)))
-      .map((l) => ({ value: String(l.agent._id), label: l.agent.name }))
+      .map((l) => ({ value: String(l.agent._id), label: isOwnLead(l) ? `${personName(leadAgent(l))} (Small Agency)` : l.agent.name }))
       .sort((a, b) => a.label.localeCompare(b.label));
   }, [leads]);
 
@@ -335,12 +434,19 @@ function AdminLeads() {
         // Referral tab holds only open referral leads — once approved/disbursed/rejected
         // they move to that status's tab like any other lead.
         if (leadsTab === 'referral' && (!l.isReferral || ['approved', 'disbursed', 'rejected'].includes(l.status))) return false;
-        if (leadsTab === 'approved' && l.status !== 'approved') return false;
-        if (leadsTab === 'archive' && l.status !== 'disbursed') return false;
+        // A clawed-back lead (still approved / disbursed) sits only in the Clawed back tab.
+        if (leadsTab === 'approved' && effectiveStatus(l) !== 'approved') return false;
+        if (leadsTab === 'archive' && effectiveStatus(l) !== 'disbursed') return false;
+        if (leadsTab === 'clawed_back' && !isClawedBack(l)) return false;
         if (leadsTab === 'rejected' && l.status !== 'rejected') return false;
         if (leadsTab === 'active' && (['approved', 'disbursed', 'rejected'].includes(l.status) || l.isReferral)) return false;
       }
-      if (statusFilter && String(l.employeeStatus?._id) !== statusFilter) return false;
+      if (statusFilter) {
+        if (String(l.employeeStatus?._id) !== statusFilter) return false;
+        // An approved / rejected / disbursed lead is in that stage, whatever older
+        // stage label (e.g. "In Process") is still stored on it.
+        if (['approved', 'disbursed', 'rejected'].includes(l.status) && (l.employeeStatus?.label || '').toLowerCase() !== l.status) return false;
+      }
       if (productFilter && l.productType !== productFilter) return false;
       if (bankFilter && String(l.bank?._id) !== bankFilter) return false;
       if (agencyFilter && String(l.agency?._id) !== agencyFilter) return false;
@@ -361,7 +467,7 @@ function AdminLeads() {
       ? (row.cardProduct?.cardType === 'premium' ? 'Premium' : 'Regular')
       : row.productType === 'account'
         ? (row.accountProduct?.accountCategory === 'business' ? 'Business' : row.accountProduct?.accountCategory === 'savings' ? 'Savings' : 'Current')
-        : (row.loanProduct?.loanCategory === 'mortgage' ? 'Mortgage' : row.loanProduct?.loanCategory === 'business' ? 'Business' : 'Personal');
+        : loanCategoryLabel(row.loanProduct?.loanCategory);
     if (!name) return PRODUCTS.find((p) => p.value === row.productType)?.label || row.productType;
     return (
       <Tooltip title={name}>
@@ -421,6 +527,56 @@ function AdminLeads() {
     return `${Math.floor(days / 365)}y ago`;
   };
 
+  const INVOICE_STATUS_COLOR = { unpaid: '#d97706', paid: '#16a34a', cancelled: '#94a3b8' };
+  const invoiceColumn = {
+    title: <ColHead>Invoice</ColHead>,
+    width: 160,
+    render: (_, row) => {
+      const list = invoicesByLead[row._id] || [];
+      if (!list.length) return <span style={{ color: '#cbd5e1' }}>—</span>;
+      // Stop clicks (incl. ones bubbling from the dropdown menu) from opening the lead.
+      return (
+        <div onClick={(e) => e.stopPropagation()}>
+          {list.map((inv) => {
+            const items = [
+              { key: 'view', label: 'View', icon: <EyeOutlined /> },
+              { key: 'pdf', label: 'Download PDF', icon: <DownloadOutlined /> },
+              { key: 'edit', label: 'Edit', icon: <EditOutlined /> },
+              { key: 'notes', label: `Notes${inv.comments?.length ? ` (${inv.comments.length})` : ''}`, icon: <MessageOutlined /> },
+              ...(inv.status === 'unpaid' ? [
+                { type: 'divider' },
+                { key: 'paid', label: 'Mark Paid', icon: <CheckOutlined /> },
+                { key: 'cancel', label: 'Cancel', icon: <StopOutlined /> },
+              ] : []),
+              { type: 'divider' },
+              { key: 'delete', label: 'Delete', icon: <DeleteOutlined />, danger: true },
+            ];
+            return (
+              <div key={inv._id} style={{ display: 'flex', alignItems: 'center', gap: 6, lineHeight: 1.4 }}>
+                <div style={{ minWidth: 0 }}>
+                  <a
+                    href={`/invoices/${inv._id}/view`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ fontSize: 12, fontWeight: 600, textDecoration: inv.status === 'cancelled' ? 'line-through' : undefined }}
+                  >
+                    {inv.invoiceNumber}
+                  </a>
+                  <div style={{ fontSize: 10, fontWeight: 700, color: INVOICE_STATUS_COLOR[inv.status] || '#64748b', letterSpacing: 0.4 }}>
+                    {(inv.status || '').toUpperCase()}
+                  </div>
+                </div>
+                <Dropdown menu={{ items, onClick: ({ key }) => onInvoiceMenuClick(inv, key) }} trigger={['click']}>
+                  <Button size="small" type="text" icon={<MoreOutlined />} />
+                </Dropdown>
+              </div>
+            );
+          })}
+        </div>
+      );
+    },
+  };
+
   const columns = [
     {
       title: <ColHead>Lead</ColHead>,
@@ -443,7 +599,7 @@ function AdminLeads() {
       title: <ColHead>Agent</ColHead>,
       width: 85,
       ellipsis: true,
-      render: (_, row) => <span style={{ fontSize: 12, color: '#334155' }}>{row.agent?.name || '—'}</span>,
+      render: (_, row) => <AgentName row={row} />,
     },
     {
       title: <ColHead>Agency</ColHead>,
@@ -482,6 +638,7 @@ function AdminLeads() {
             {row.activateDone && <span style={{ fontSize: 9, fontWeight: 700, color: '#15803d', background: '#dcfce7', border: '1px solid #86efac', borderRadius: 999, padding: '0 5px', whiteSpace: 'nowrap' }}>Activated ✓</span>}
           </div>
         ) : null;
+        if (isClawedBack(row)) return <div><ClawedBackTag lead={row} />{badges}{renderMilestoneBadges(row)}</div>;
         if (['approved', 'disbursed', 'rejected'].includes(row.status)) return <div><StatusPill status={row.status} />{badges}{renderMilestoneBadges(row)}</div>;
         if (!row.employeeStatus) return <div><StatusPill status={row.status} />{badges}{renderMilestoneBadges(row)}</div>;
         const COLOR_MAP = { blue: '#3b82f6', green: '#22c55e', gold: '#eab308', orange: '#f97316', red: '#ef4444', cyan: '#06b6d4', purple: '#a855f7', default: '#94a3b8', volcano: '#f97316' };
@@ -505,15 +662,13 @@ function AdminLeads() {
       render: (_, row) => (
         <div onClick={(e) => e.stopPropagation()}>
           <Select
+            showSearch optionFilterProp="searchText"
             size="small"
             placeholder="Set consent"
             value={row.consentStatus?._id ? String(row.consentStatus._id) : undefined}
             onChange={(val) => updateConsentStatus(row._id, val)}
             style={{ width: '100%' }}
-            options={empStatuses.map((s) => ({
-              value: String(s._id),
-              label: <Tag color={s.color} style={{ margin: 0 }}>{s.label}</Tag>,
-            }))}
+            options={consentOptions(empStatuses, row.consentStatus)}
           />
         </div>
       ),
@@ -532,13 +687,17 @@ function AdminLeads() {
         const COLOR = { paid: '#16a34a', payable: '#7C3AED', pending: '#d97706', none: '#7C3AED' };
         const LABEL = { paid: 'PAID', payable: 'PAYABLE', pending: 'PENDING' };
         const c = COLOR[row.commissionStatus] || COLOR.none;
+        // A clawed-back reward is no longer owed: grey, struck through, labelled.
+        const clawed = isClawedBack(row);
         return (
           <div style={{ textAlign: 'right', lineHeight: 1.4 }}>
             {row.grossCommission > 0 && (
               <div style={{ fontSize: 10, color: '#94a3b8', marginBottom: 1 }}>Gross: {aed(row.grossCommission)}</div>
             )}
-            <div style={{ fontWeight: 700, fontSize: 13, color: c }}>{aed(row.commission)}</div>
-            {row.commissionStatus !== 'none' && LABEL[row.commissionStatus] && (
+            <div style={{ fontWeight: 700, fontSize: 13, color: clawed ? '#94a3b8' : c, textDecoration: clawed ? 'line-through' : undefined }}>{aed(row.commission)}</div>
+            {clawed ? (
+              <div style={{ fontSize: 10, fontWeight: 700, color: '#dc2626', letterSpacing: 0.4 }}>CLAWED BACK</div>
+            ) : row.commissionStatus !== 'none' && LABEL[row.commissionStatus] && (
               <div style={{ fontSize: 10, fontWeight: 700, color: c, letterSpacing: 0.4 }}>{LABEL[row.commissionStatus]}</div>
             )}
           </div>
@@ -549,6 +708,9 @@ function AdminLeads() {
       title: <ColHead>Actions</ColHead>,
       width: 260,
       render: (_, row) => {
+        // The backend refuses every change on a clawed-back lead (milestones, Disburse,
+        // Undo Approval, loan amount, Delete), so it has no actions here.
+        if (isClawedBack(row)) return <span style={{ color: '#cbd5e1' }}>—</span>;
         const canApprove  = ['submitted', 'under_review', 'assigned'].includes(row.status);
         const canReject   = REJECTABLE_FROM.includes(row.status);
         const canEditLoan = row.productType === 'loan' && LOAN_EDITABLE_FROM.includes(row.status);
@@ -584,6 +746,9 @@ function AdminLeads() {
             {canReject && <Button size="small" danger icon={<CloseOutlined />} onClick={() => openStatusModal(row._id, 'rejected', 'Rejected')}>Reject</Button>}
             {row.status === 'approved' && !paymentLocked && row.commissionStatus !== 'payable' && (
               <Button size="small" onClick={() => undoApproval(row._id)}>Undo Approval</Button>
+            )}
+            {row.status === 'rejected' && (
+              <Button size="small" onClick={() => undoRejection(row._id)}>Undo Rejection</Button>
             )}
             {paymentLocked ? (
               <Tooltip title="This lead already has a payment recorded and cannot be deleted.">
@@ -635,6 +800,7 @@ function AdminLeads() {
               style={{ flex: isMobile ? '1 1 100%' : '1.6 1 200px', minWidth: 160 }}
             />
             <Select
+              showSearch optionFilterProp="label"
               allowClear
               placeholder="All Stages"
               value={statusFilter}
@@ -764,10 +930,11 @@ function AdminLeads() {
         open={statusModal.open}
         onCancel={() => setStatusModal({ open: false, leadId: null, status: null, label: '' })}
         onOk={confirmStatusUpdate}
-        okText="Confirm"
+        okText={disbursedLoan ? 'Yes, mark disbursed' : 'Confirm'}
         confirmLoading={statusSaving}
         destroyOnClose
       >
+        {disbursedLoan && <FinalLoanAmount lead={disbursedLoan} />}
         <Form form={statusNoteForm} layout="vertical">
           <Form.Item name="note" label="Note (optional)">
             <Input.TextArea rows={3} />
@@ -868,6 +1035,7 @@ function AdminLeads() {
             {leadsTab !== 'rejected' && canBulkDisburse && (
               <Popconfirm
                 title={`Disburse ${selectedRowKeys.length} lead(s)?`}
+                description={leads.some((l) => selectedRowKeys.includes(l._id) && l.productType === 'loan') ? 'Loan amounts cannot be changed afterwards.' : undefined}
                 onConfirm={() => bulkUpdateStatus('disbursed', 'Disbursed', ['approved'])}
               >
                 <Button type="primary" style={{ background: '#7e22ce', borderColor: '#7e22ce' }}>
@@ -899,6 +1067,7 @@ function AdminLeads() {
             { key: 'referral', label: `Referral Leads (${referralCount})` },
             { key: 'approved', label: `Approved (${approvedCount})` },
             { key: 'archive', label: `Disbursed (${archiveCount})` },
+            ...(clawedBackCount ? [{ key: 'clawed_back', label: `Clawed back (${clawedBackCount})` }] : []),
             { key: 'rejected', label: `Rejected (${rejectedCount})` },
           ]}
         />
@@ -909,11 +1078,12 @@ function AdminLeads() {
             rowKey="_id"
             loading={loading}
             dataSource={filtered}
-            columns={columns}
+            columns={leadsTab === 'archive' ? [...columns.slice(0, -1), invoiceColumn, columns[columns.length - 1]] : columns}
             tableLayout="fixed"
-            scroll={{ x: 1300 }}
-            rowSelection={{ selectedRowKeys, onChange: setSelectedRowKeys }}
-            onRow={(row) => ({ onClick: () => navigate(`/admin/leads/${row._id}`), style: { cursor: 'pointer' } })}
+            scroll={{ x: leadsTab === 'archive' ? 1460 : 1300 }}
+            // Clawed-back leads can't be changed or deleted, so they can't be bulk-selected either.
+            rowSelection={{ selectedRowKeys, onChange: setSelectedRowKeys, getCheckboxProps: (row) => ({ disabled: isClawedBack(row) }) }}
+            onRow={(row) => ({ onClick: () => navigate(`/admin/leads/${row._id}`, { state: { from: location.pathname + location.search } }), style: { cursor: 'pointer' } })}
           />
         </div>
       ) : (
@@ -926,22 +1096,22 @@ function AdminLeads() {
                 <Card
                   size="small"
                   hoverable
-                  onClick={() => navigate(`/admin/leads/${row._id}`)}
+                  onClick={() => navigate(`/admin/leads/${row._id}`, { state: { from: location.pathname + location.search } })}
                   className="lead-card"
                   style={{ borderRadius: 12, border: '1px solid #ede9fe', cursor: 'pointer', height: '100%', boxShadow: '0 2px 12px rgba(124,58,237,0.10), 0 1px 3px rgba(124,58,237,0.06)', transition: 'all 0.2s ease' }}
                   styles={{ body: { padding: '14px 16px' } }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
                     <Typography.Text type="secondary" style={{ fontFamily: 'monospace', fontSize: 11 }}>{row.leadNumber || '—'}</Typography.Text>
-                    <Tag color={statusMeta?.color}>{statusMeta?.label || row.status}</Tag>
+                    {isClawedBack(row) ? <ClawedBackTag lead={row} /> : <Tag color={statusMeta?.color}>{statusMeta?.label || row.status}</Tag>}
                   </div>
                   <div style={{ fontWeight: 700, fontSize: 14, color: '#0f172a', marginBottom: 2 }}>{row.customerName}</div>
                   <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 8 }}>{row.phone}</div>
                   <div style={{ fontSize: 12, fontWeight: 600, color: '#334155' }}>{productName}</div>
                   <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 8 }}>{row.bank?.name || '—'}</div>
                   <div style={{ borderTop: '1px solid #f1f5f9', paddingTop: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontSize: 11, color: '#94a3b8' }}>{row.agent?.name || '—'}</span>
-                    <span style={{ fontWeight: 700, fontSize: 13, color: '#7C3AED' }}>AED {Number(row.commission || 0).toLocaleString()}</span>
+                    <span style={{ fontSize: 11, color: '#94a3b8' }}>{personName(leadAgent(row))}{isOwnLead(row) && ' · Small Agency'}</span>
+                    <span style={{ fontWeight: 700, fontSize: 13, ...(isClawedBack(row) ? { color: '#94a3b8', textDecoration: 'line-through' } : { color: '#7C3AED' }) }}>AED {Number(row.commission || 0).toLocaleString()}</span>
                   </div>
                 </Card>
               </Col>
@@ -952,6 +1122,7 @@ function AdminLeads() {
           )}
         </Row>
       )}
+      <InvoiceNotesModal invoice={invoiceNotesFor} open={!!invoiceNotesFor} onClose={() => setInvoiceNotesFor(null)} canWrite onUpdated={onInvoiceNotesUpdated} />
     </>
   );
 }

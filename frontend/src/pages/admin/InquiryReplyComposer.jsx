@@ -80,7 +80,7 @@ function RecipientInput({ value, onChange }) {
       open={false}
       suffixIcon={null}
       placeholder="Add email and press Enter"
-      style={{ flex: 1 }}
+      style={{ flex: 1, minWidth: 0 }}
     />
   );
 }
@@ -222,7 +222,7 @@ function InquiryReplyComposer({ inquiry, defaultSubject, onSent, onDiscard, onDi
         </div>
       )}
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderTop: '1px solid #e2e8f0', background: '#fafafa' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, padding: '10px 12px', borderTop: '1px solid #e2e8f0', background: '#fafafa' }}>
         <Button type="primary" icon={<SendOutlined />} loading={sending} onClick={send}>Send</Button>
         <Tooltip title={`Attach files (PDF, Word, Excel, PowerPoint, images, TXT, ZIP · max 10 MB each, 20 MB total)`}>
           <Button icon={<PaperClipOutlined />} onClick={() => fileInputRef.current?.click()} disabled={sending}>Attach</Button>

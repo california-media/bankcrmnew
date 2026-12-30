@@ -1,0 +1,10 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["Q5K22FU839.com.mysilah.ae"],
+        "components": [{ "/": "/join/*" }]
+      }
+    ]
+  }
+}

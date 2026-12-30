@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import {
-  Table, Tag, Typography, Button, Modal, Space, message, Badge, Form, Alert,
+  Table, Tag, Typography, Button, Modal, Space, message, Badge, Form, Alert, Input,
 } from 'antd';
-import { EyeOutlined, DeleteOutlined, MailOutlined, SettingOutlined, RollbackOutlined, PaperClipOutlined } from '@ant-design/icons';
+import { EyeOutlined, DeleteOutlined, MailOutlined, SettingOutlined, RollbackOutlined, PaperClipOutlined, SearchOutlined } from '@ant-design/icons';
 import { useSelector } from 'react-redux';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import api from '../../api/client';
 import { UPLOADS_BASE } from '../../utils/uploads';
+import { matchesSearch } from '../../utils/search';
 import InquiryReplyComposer from './InquiryReplyComposer';
 import SmtpSettingsFields from '../../components/SmtpSettingsFields';
 import { fileIcon, formatBytes } from '../../utils/attachments';
@@ -51,6 +52,7 @@ function ReplyAttachments({ attachments }) {
 
 export default function Inquiries() {
   const [inquiries, setInquiries] = useState([]);
+  const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState(null);
   const { user } = useSelector((s) => s.auth);
@@ -203,16 +205,30 @@ export default function Inquiries() {
     },
   ];
 
+  const shownInquiries = inquiries.filter((i) => matchesSearch(
+    search, i.name, i.email, i.phone, i.companyName, typeLabel(i.queryType),
+  ));
+
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
         <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, color: '#0f172a' }}>Inquiries</h2>
         {isSuperAdmin && <Button icon={<SettingOutlined />} onClick={openSmtp}>SMTP Settings</Button>}
+      </div>
+      <div className="leads-filter-bar" style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
+        <Input
+          allowClear
+          placeholder="Search name, email, phone, company..."
+          prefix={<SearchOutlined />}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          style={{ width: 280, maxWidth: '100%', flexShrink: 1, borderRadius: 6 }}
+        />
       </div>
       <div style={{ border: '1px solid #e2e8f0', borderRadius: 10, overflow: 'hidden' }}>
       <Table
         rowKey="_id"
-        dataSource={inquiries}
+        dataSource={shownInquiries}
         columns={columns}
         loading={loading}
         rowClassName={(r) => (!r.read ? 'inquiry-unread' : '')}

@@ -1,12 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Table, Tag, Typography, Input, Tabs, Select, message, Button, Space, Card, Row, Col, Modal, Form, Grid, Popover, InputNumber } from 'antd';
+import { Table, Typography, Input, Tabs, Select, message, Button, Space, Card, Row, Col, Modal, Form, Grid, Popover, InputNumber } from 'antd';
 import { SearchOutlined, TableOutlined, AppstoreOutlined, EditOutlined } from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
-import { useLeadView } from '../../utils/leadViews';
+import { useNavigate, useLocation } from 'react-router-dom';
+import { useLeadView, effectiveStatus } from '../../utils/leadViews';
+import { isClawedBack } from '../../utils/leadClawback';
+import ClawedBackTag from '../../utils/clawedBackTag';
 import LeadViewBanner from '../../components/LeadViewBanner';
 import { useSelector } from 'react-redux';
 import api from '../../api/client';
+import consentOptions from '../../utils/consentOptions';
 import { ACTION_LABELS, LOAN_MILESTONES, getLoanActions } from '../../utils/loanActions';
+import FinalLoanAmount from '../leads/FinalLoanAmount';
+import { PRODUCT_LABELS } from '../../utils/productTypes';
 
 const STATUSES = [
   { value: 'submitted', label: 'Submitted', color: 'blue' },
@@ -17,7 +22,6 @@ const STATUSES = [
   { value: 'disbursed', label: 'Disbursed', color: 'purple' },
 ];
 
-const PRODUCT_LABELS = { credit_card: 'Credit Card', loan: 'Loan' };
 
 const LOAN_EDITABLE_FROM = ['submitted', 'under_review', 'assigned', 'approved'];
 
@@ -96,6 +100,7 @@ const ENGAGEMENT_LABELS = {
 
 function AssignedLeads() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { user } = useSelector((s) => s.auth);
 
   const [leads, setLeads] = useState([]);
@@ -175,6 +180,9 @@ function AssignedLeads() {
     setStatusModal({ open: true, leadId, status, label });
   };
 
+  const disbursedLoan = statusModal.status === 'disbursed'
+    && leads.find((l) => l._id === statusModal.leadId && l.productType === 'loan');
+
   const confirmStatusUpdate = async () => {
     setStatusSaving(true);
     try {
@@ -228,6 +236,8 @@ function AssignedLeads() {
   // getLoanActions()'s per-loanType milestone chain -> Disburse. CPV is a
   // credit-card-only step, so it's skipped entirely for loan leads.
   const buildActions = (row) => {
+    // The backend refuses every change on a clawed-back lead, so it has no actions.
+    if (isClawedBack(row)) return [];
     const s = row.status;
     const isLoan = row.productType === 'loan';
     // Account leads (business_account/current_account/savings_account) run
@@ -257,18 +267,22 @@ function AssignedLeads() {
   };
 
   const activeCount = leads.filter(l => !['approved', 'disbursed', 'rejected'].includes(l.status)).length;
-  const approvedCount = leads.filter(l => l.status === 'approved').length;
+  const approvedCount = leads.filter(l => effectiveStatus(l) === 'approved').length;
   const rejectedCount = leads.filter(l => l.status === 'rejected').length;
-  const archiveCount = leads.filter(l => l.status === 'disbursed').length;
+  const archiveCount = leads.filter(l => effectiveStatus(l) === 'disbursed').length;
+  const clawedBackCount = leads.filter(isClawedBack).length;
 
   const filtered = useMemo(() => {
     let result = leads;
     if (view) {
       result = result.filter(view.match);
     } else if (leadsTab === 'approved') {
-      result = result.filter(l => l.status === 'approved');
+      // A clawed-back lead (still approved / disbursed) sits only in the Clawed back tab.
+      result = result.filter(l => effectiveStatus(l) === 'approved');
     } else if (leadsTab === 'archive') {
-      result = result.filter(l => l.status === 'disbursed');
+      result = result.filter(l => effectiveStatus(l) === 'disbursed');
+    } else if (leadsTab === 'clawed_back') {
+      result = result.filter(isClawedBack);
     } else if (leadsTab === 'rejected') {
       result = result.filter(l => l.status === 'rejected');
     } else {
@@ -348,6 +362,7 @@ function AssignedLeads() {
             </div>
           ) : null
         );
+        if (isClawedBack(row)) return <div><ClawedBackTag lead={row} />{badges}</div>;
         if (['approved', 'disbursed', 'rejected'].includes(row.status)) return <div><StatusPill status={row.status} />{badges}</div>;
         if (row.employeeStatus) {
           const c = COLOR_MAP[row.employeeStatus.color] || '#94a3b8';
@@ -374,16 +389,14 @@ function AssignedLeads() {
       render: (_, row) => (
         <div onClick={(e) => e.stopPropagation()}>
           <Select
+            showSearch optionFilterProp="searchText"
             size="small"
             placeholder="Set consent"
             loading={updatingStatus === row._id}
             value={row.consentStatus?._id ? String(row.consentStatus._id) : undefined}
             onChange={(val) => updateConsentStatus(row._id, val)}
             style={{ width: '100%' }}
-            options={empStatuses.map((s) => ({
-              value: String(s._id),
-              label: <Tag color={s.color} style={{ margin: 0 }}>{s.label}</Tag>,
-            }))}
+            options={consentOptions(empStatuses, row.consentStatus)}
           />
         </div>
       ),
@@ -443,6 +456,7 @@ function AssignedLeads() {
           { key: 'active', label: `Active (${activeCount})` },
           { key: 'approved', label: `Approved (${approvedCount})` },
           { key: 'archive', label: `Disbursed (${archiveCount})` },
+          ...(clawedBackCount ? [{ key: 'clawed_back', label: `Clawed back (${clawedBackCount})` }] : []),
           { key: 'rejected', label: `Rejected (${rejectedCount})` },
         ]}
       />
@@ -455,7 +469,7 @@ function AssignedLeads() {
           dataSource={filtered}
           columns={columns}
           onRow={(row) => ({
-            onClick: () => navigate(`/employee/leads/${row._id}`),
+            onClick: () => navigate(`/employee/leads/${row._id}`, { state: { from: location.pathname + location.search } }),
             style: { cursor: 'pointer' },
           })}
         />
@@ -466,7 +480,7 @@ function AssignedLeads() {
               <Card
                 size="small"
                 hoverable
-                onClick={() => navigate(`/employee/leads/${row._id}`)}
+                onClick={() => navigate(`/employee/leads/${row._id}`, { state: { from: location.pathname + location.search } })}
                 style={{ borderRadius: 12, border: '1px solid #e2e8f0', cursor: 'pointer', height: '100%' }}
                 styles={{ body: { padding: '14px 16px' } }}
               >
@@ -476,7 +490,7 @@ function AssignedLeads() {
                     <div style={{ fontSize: 11, color: '#94a3b8' }}>{row.leadNumber || '—'}</div>
                     <div style={{ fontSize: 11, color: '#64748b' }}>{row.phone}</div>
                   </div>
-                  <StatusPill status={row.status} />
+                  {isClawedBack(row) ? <ClawedBackTag lead={row} /> : <StatusPill status={row.status} />}
                 </div>
                 <div style={{ fontSize: 12, color: '#334155', marginBottom: 4 }}>{PRODUCT_LABELS[row.productType] || row.productType}</div>
                 <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 10 }}>{row.bank?.name || '—'}</div>
@@ -529,10 +543,11 @@ function AssignedLeads() {
         open={statusModal.open}
         onCancel={() => setStatusModal({ open: false, leadId: null, status: null, label: '' })}
         onOk={confirmStatusUpdate}
-        okText="Confirm"
+        okText={disbursedLoan ? 'Yes, mark disbursed' : 'Confirm'}
         confirmLoading={statusSaving}
         destroyOnClose
       >
+        {disbursedLoan && <FinalLoanAmount lead={disbursedLoan} />}
         <Form form={statusNoteForm} layout="vertical">
           <Form.Item name="note" label="Note (optional)">
             <Input.TextArea rows={3} placeholder="Add a note for this stage update..." />

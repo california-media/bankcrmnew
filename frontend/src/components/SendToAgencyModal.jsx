@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import { Modal, Descriptions, message } from 'antd';
 import api from '../api/client';
-
-const productLabels = { credit_card: 'Credit Card', loan: 'Loan' };
+import { PRODUCT_LABELS } from '../utils/productTypes';
 
 /**
  * Confirmation-only modal. Bank and agency are already on the lead (set at
@@ -41,7 +40,7 @@ function SendToAgencyModal({ open, onClose, lead, onSent }) {
         <Descriptions column={1} size="small" bordered>
           <Descriptions.Item label="Client">{lead.customerName}</Descriptions.Item>
           <Descriptions.Item label="Phone">{lead.phone}</Descriptions.Item>
-          <Descriptions.Item label="Product">{productLabels[lead.productType]}</Descriptions.Item>
+          <Descriptions.Item label="Product">{PRODUCT_LABELS[lead.productType]}</Descriptions.Item>
           <Descriptions.Item label="Bank">{lead.bank?.name || '—'}</Descriptions.Item>
           <Descriptions.Item label="Agency">{lead.agency?.name || lead.agency?.email || '—'}</Descriptions.Item>
         </Descriptions>

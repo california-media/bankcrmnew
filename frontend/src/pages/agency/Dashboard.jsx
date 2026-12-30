@@ -6,6 +6,9 @@ import { Link } from 'react-router-dom';
 import api from '../../api/client';
 import NoticeBanner from '../../components/NoticeBanner';
 import { aed } from '../../utils/dirham';
+import { effectiveStatus, countsAsApproved } from '../../utils/leadViews';
+import { isClawedBack } from '../../utils/leadClawback';
+import { paidByProduct } from '../../utils/productTypes';
 
 
 const avatarBg = (name) => {
@@ -14,6 +17,8 @@ const avatarBg = (name) => {
   return palette[Math.abs(h) % palette.length];
 };
 const initials = (name) => (name || '?').split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
+
+const PRODUCT_ICONS = { credit_card: '💳', loan: '🏦', account: '👛' };
 
 const PIPELINE_STAGES = [
   { key: 'submitted',    view: 'pending',       label: 'NEW',       bg: '#e0f7fa', border: '#a5f3fc', dot: '#06b6d4', text: '#0e7490' },
@@ -34,7 +39,7 @@ const LeadPipeline = ({ pipelineStats }) => {
       title={
         <div>
           <div style={{ fontWeight: 700, fontSize: 15 }}>Lead Pipeline</div>
-          <div style={{ fontSize: 12, color: '#94a3b8', fontWeight: 400, marginTop: 2 }}>
+          <div style={{ fontSize: 12, color: '#94a3b8', fontWeight: 400, marginTop: 2, whiteSpace: 'normal' }}>
             New → Approved → CPV Done → Activated → Paid
           </div>
         </div>
@@ -142,7 +147,8 @@ function AgencyDashboard() {
     ? {
         total: leads.length,
         pending: leads.filter((l) => ['submitted', 'under_review', 'assigned'].includes(l.status)).length,
-        approved: leads.filter((l) => ['approved', 'disbursed'].includes(l.status)).length,
+        // A clawed-back lead still counts in Total, never as approved (same as the backend counts).
+        approved: leads.filter(countsAsApproved).length,
         rejected: leads.filter((l) => l.status === 'rejected').length,
         expectedPayout: leads.filter((l) => l.commissionStatus === 'pending').reduce((s, l) => s + (l.grossCommission || 0), 0),
         totalPayout: leads.filter((l) => ['payable', 'paid'].includes(l.commissionStatus)).reduce((s, l) => s + (l.grossCommission || 0), 0),
@@ -153,34 +159,14 @@ function AgencyDashboard() {
   const pipelineStats = leads
     ? {
         submitted: leads.filter((l) => ['submitted', 'under_review', 'assigned'].includes(l.status)).length,
-        approved: leads.filter((l) => l.status === 'approved').length,
-        cpvDone: leads.filter((l) => l.cpvDone).length,
-        activateDone: leads.filter((l) => l.activateDone).length,
-        disbursed: leads.filter((l) => l.status === 'disbursed').length,
+        approved: leads.filter((l) => effectiveStatus(l) === 'approved').length,
+        cpvDone: leads.filter((l) => l.cpvDone && !isClawedBack(l)).length,
+        activateDone: leads.filter((l) => l.activateDone && !isClawedBack(l)).length,
+        disbursed: leads.filter((l) => effectiveStatus(l) === 'disbursed').length,
       }
     : null;
 
-  const productPayouts = leads
-    ? (() => {
-        const paid = leads.filter((l) => l.commissionStatus === 'paid');
-        return [
-          {
-            type: 'credit_card',
-            label: 'Credit Card',
-            icon: '💳',
-            count: paid.filter((l) => l.productType === 'credit_card').length,
-            amount: paid.filter((l) => l.productType === 'credit_card').reduce((s, l) => s + (l.grossCommission || 0), 0),
-          },
-          {
-            type: 'loan',
-            label: 'Loan',
-            icon: '🏦',
-            count: paid.filter((l) => l.productType === 'loan').length,
-            amount: paid.filter((l) => l.productType === 'loan').reduce((s, l) => s + (l.grossCommission || 0), 0),
-          },
-        ];
-      })()
-    : null;
+  const productPayouts = leads ? paidByProduct(leads).map((p) => ({ ...p, icon: PRODUCT_ICONS[p.type] })) : null;
 
   const topAgents = leads
     ? (() => {
@@ -232,6 +218,8 @@ function AgencyDashboard() {
         display: 'flex',
         justifyContent: 'space-between',
         alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: 16,
         boxShadow: '0 8px 32px rgba(109,40,217,0.25)',
         position: 'relative',
         overflow: 'hidden',

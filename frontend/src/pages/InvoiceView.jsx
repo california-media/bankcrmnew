@@ -55,7 +55,7 @@ function InvoiceView() {
         <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
           <Button type="primary" icon={<DownloadOutlined />} onClick={downloadPdf}>Download PDF</Button>
         </div>
-        <div style={{ borderRadius: 12, overflow: 'hidden', boxShadow: '0 4px 24px rgba(15,23,42,0.08)' }}>
+        <div style={{ borderRadius: 12, overflowX: 'auto', boxShadow: '0 4px 24px rgba(15,23,42,0.08)' }}>
           <InvoicePreview invoice={invoice} />
         </div>
       </div>

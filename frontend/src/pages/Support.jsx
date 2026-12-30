@@ -8,7 +8,9 @@ import { useSelector } from 'react-redux';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import api from '../api/client';
-import { UPLOADS_BASE, IMAGE_EXT } from '../utils/uploads';
+import { IMAGE_EXT } from '../utils/uploads';
+import { PrivateFileLink, PrivateImage } from '../components/PrivateFile';
+import { partnerName } from '../utils/smallAgencyRates';
 
 dayjs.extend(relativeTime);
 const { useBreakpoint } = Grid;
@@ -16,26 +18,25 @@ const { useBreakpoint } = Grid;
 const ACCEPT = '.jpg,.jpeg,.png,.webp,.pdf,.doc,.docx,.xls,.xlsx,.txt';
 const MAX_MB = 10;
 
-const fileUrl = (a) => `${UPLOADS_BASE}/support-files/${a.filename}`;
-
 function Attachment({ a }) {
   const isImg = IMAGE_EXT.test(a.filename);
   const isPdf = /\.pdf$/i.test(a.filename);
   if (isImg) {
     return (
-      <a href={fileUrl(a)} target="_blank" rel="noreferrer">
-        <img src={fileUrl(a)} alt={a.originalName} style={{ maxWidth: 220, maxHeight: 160, borderRadius: 8, display: 'block', marginTop: 6 }} />
-      </a>
+      <PrivateFileLink folder="support-files" name={a.filename}>
+        <PrivateImage folder="support-files" name={a.filename} alt={a.originalName} style={{ maxWidth: 220, maxHeight: 160, minWidth: 60, minHeight: 40, borderRadius: 8, display: 'block', marginTop: 6 }} />
+      </PrivateFileLink>
     );
   }
   return (
-    <a
-      href={fileUrl(a)} target="_blank" rel="noreferrer"
+    <PrivateFileLink
+      folder="support-files"
+      name={a.filename}
       style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 6, padding: '6px 10px', borderRadius: 8, background: 'rgba(0,0,0,0.06)', color: 'inherit', fontSize: 12 }}
     >
       {isPdf ? <FilePdfOutlined /> : <FileOutlined />}
       <span style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.originalName || a.filename}</span>
-    </a>
+    </PrivateFileLink>
   );
 }
 
@@ -221,10 +222,13 @@ export default function Support() {
               {isUnread(t) && <Badge color="#7C3AED" />}
             </div>
             <div style={{ fontSize: 11, color: '#64748b', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {isStaff && <b>{t.createdBy?.name || t.createdBy?.email} · </b>}{t.lastMessage || 'Attachment'}
+              {isStaff && <b>{partnerName(t.createdBy)} · </b>}{t.lastMessage || 'Attachment'}
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4, fontSize: 10, color: '#94a3b8' }}>
-              <span>{t.ticketNumber}</span>
+              <span>
+                {t.ticketNumber}
+                {isStaff && t.createdBy?.isSmallAgency && <Tag color="purple" style={{ fontSize: 10, margin: '0 0 0 6px' }}>Small Agency</Tag>}
+              </span>
               <span>
                 <Tag color={t.status === 'open' ? 'green' : 'default'} style={{ fontSize: 10, margin: 0, marginRight: 6 }}>{t.status}</Tag>
                 {dayjs(t.lastMessageAt).fromNow()}
@@ -244,13 +248,15 @@ export default function Support() {
         </div>
       ) : (
         <>
-          <div style={{ padding: '12px 16px', borderBottom: '1px solid #f1f5f9', display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ padding: '12px 16px', borderBottom: '1px solid #f1f5f9', display: 'flex', flexWrap: isMobile ? 'wrap' : 'nowrap', alignItems: 'center', gap: 10 }}>
             {isMobile && <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => { setActive(null); setActiveId(null); }} />}
-            <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ flex: isMobile ? '1 1 180px' : 1, minWidth: 0 }}>
               <div style={{ fontWeight: 600, fontSize: 15, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{active.subject}</div>
-              <div style={{ fontSize: 11, color: '#64748b' }}>
+              <div style={{ fontSize: 11, color: '#64748b', wordBreak: 'break-word' }}>
                 {active.ticketNumber}
-                {isStaff && ` · ${active.createdBy?.name || ''} (${active.createdBy?.email || ''}) · ${active.createdBy?.isSuperAgent ? 'Super Agent' : active.createdBy?.role}`}
+                {isStaff && (active.createdBy?.isSmallAgency
+                  ? <> · {partnerName(active.createdBy)} · {active.createdBy.name} ({active.createdBy.email}) <Tag color="purple" style={{ fontSize: 10, margin: '0 0 0 4px' }}>Small Agency</Tag></>
+                  : ` · ${active.createdBy?.name || ''} (${active.createdBy?.email || ''}) · ${active.createdBy?.isSuperAgent ? 'Super Agent' : active.createdBy?.role}`)}
               </div>
             </div>
             <Tag color={closed ? 'default' : 'green'}>{active.status}</Tag>

@@ -1,18 +1,20 @@
 import { useEffect, useState } from 'react';
 import { Table, Tag, Typography, Input, Card, Row, Col, Statistic } from 'antd';
 import { SearchOutlined, DollarOutlined } from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import api from '../../api/client';
 import { aed } from '../../utils/dirham';
+import { CLAWED_BACK } from '../../utils/leadViews';
 
 
-const COMM_COLORS = { payable: 'cyan', pending: 'gold', paid: 'green', none: 'default' };
-const COMM_LABELS = { payable: 'Payout Ready', pending: 'Pending', paid: 'Paid', none: '—' };
+const COMM_COLORS = { payable: 'cyan', pending: 'gold', paid: 'green', none: 'default', clawed_back: CLAWED_BACK.color };
+const COMM_LABELS = { payable: 'Payout Ready', pending: 'Pending', paid: 'Paid', none: '—', clawed_back: CLAWED_BACK.label };
 
 const cardStyle = { borderRadius: 12, borderTop: '3px solid #7C3AED' };
 
 export default function AgencyAgentPayouts() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [leads, setLeads]     = useState([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch]   = useState('');
@@ -46,7 +48,7 @@ export default function AgencyAgentPayouts() {
       dataIndex: 'leadNumber',
       render: (v, row) => (
         <a style={{ fontFamily: 'monospace', fontWeight: 600, color: '#7C3AED' }}
-          onClick={() => navigate(`/agency/leads/${row._id}`)}>
+          onClick={() => navigate(`/agency/leads/${row._id}`, { state: { from: location.pathname + location.search } })}>
           {v || row._id}
         </a>
       ),
@@ -92,7 +94,7 @@ export default function AgencyAgentPayouts() {
         <div style={{ fontSize: 13, color: '#64748b', marginTop: 2 }}>Admin payouts to your agents</div>
       </div>
 
-      <Row gutter={16} style={{ marginBottom: 20 }}>
+      <Row gutter={[16, 16]} style={{ marginBottom: 20 }}>
         <Col xs={24} sm={8}>
           <Card style={cardStyle}>
             <Statistic title="Total Paid" value={totalPaid} valueStyle={{ color: '#16a34a', fontWeight: 700 }} formatter={(v) => aed(v)} />

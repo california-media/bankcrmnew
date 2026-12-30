@@ -131,7 +131,7 @@ function AdminBanks() {
       title: 'Name',
       dataIndex: 'name',
       render: (v, row) => (
-        <span style={{ fontWeight: 600, color: row.isActive === false ? '#94a3b8' : undefined }}>{v}</span>
+        <span onClick={() => openEdit(row)} style={{ fontWeight: 600, color: row.isActive === false ? '#94a3b8' : undefined, cursor: 'pointer' }}>{v}</span>
       ),
     },
     { title: 'Code', dataIndex: 'code', render: (v) => v || <Typography.Text type="secondary">—</Typography.Text> },
@@ -169,7 +169,7 @@ function AdminBanks() {
 
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
         <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, color: '#0f172a' }}>Banks</h2>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>Add Bank</Button>
       </div>
@@ -180,7 +180,7 @@ function AdminBanks() {
         prefix={<SearchOutlined />}
         value={search}
         onChange={(e) => setSearch(e.target.value)}
-        style={{ width: 280, marginBottom: 16 }}
+        style={{ width: '100%', maxWidth: 280, marginBottom: 16 }}
       />
 
       <div style={{ border: '1px solid #e2e8f0', borderRadius: 10, overflow: 'hidden' }}>
@@ -209,8 +209,13 @@ function AdminBanks() {
           <Form.Item name="name" label="Name" rules={[{ required: true, message: 'Bank name is required' }]}>
             <Input />
           </Form.Item>
-          <Form.Item name="code" label="Code">
-            <Input />
+          <Form.Item
+            name="code"
+            label="Code"
+            extra="Used in customer referral links (?bank=CODE). Leave empty to make it from the name. Renaming the bank keeps the code; changing the code stops old links with the old code."
+            rules={[{ pattern: /^[A-Za-z0-9]{2,12}$/, message: '2-12 letters or numbers, no spaces' }]}
+          >
+            <Input placeholder="Auto from name" maxLength={12} />
           </Form.Item>
           <Form.Item name="description" label="Description">
             <Input.TextArea rows={2} />

@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
 import { Button, Table, Modal, Form, Input, Select, InputNumber, Space, Popconfirm, Tag, message, Typography } from 'antd';
-import { PlusOutlined, CheckOutlined, StopOutlined, DeleteOutlined } from '@ant-design/icons';
+import { PlusOutlined, CheckOutlined, StopOutlined, DeleteOutlined, SearchOutlined } from '@ant-design/icons';
 import api from '../../api/client';
 import { aed } from '../../utils/dirham';
+import { matchesSearch } from '../../utils/search';
 
 const STATUS_COLORS = { open: 'orange', settled: 'green', cancelled: 'default' };
 
 function CreditNotes() {
   const [notes, setNotes] = useState([]);
+  const [search, setSearch] = useState('');
   const [agencies, setAgencies] = useState([]);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState(false);
@@ -99,15 +101,30 @@ function CreditNotes() {
     },
   ];
 
+  const shownNotes = notes.filter((n) => matchesSearch(
+    search, n.noteNumber, n.status, n.reason, n.agency?.name, n.agency?.email, n.createdBy?.name, n.createdBy?.email,
+  ));
+
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
         <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, color: '#0f172a' }}>Credit Notes</h2>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>Add Credit Note</Button>
       </div>
 
+      <div className="leads-filter-bar" style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
+        <Input
+          allowClear
+          placeholder="Search note #, agency, reason..."
+          prefix={<SearchOutlined />}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          style={{ width: 280, maxWidth: '100%', flexShrink: 1, borderRadius: 6 }}
+        />
+      </div>
+
       <div style={{ border: '1px solid #e2e8f0', borderRadius: 10, overflow: 'hidden' }}>
-        <Table size="small" rowKey="_id" loading={loading} dataSource={notes} columns={columns} scroll={{ x: 'max-content' }} />
+        <Table size="small" rowKey="_id" loading={loading} dataSource={shownNotes} columns={columns} scroll={{ x: 'max-content' }} />
       </div>
 
       <Modal title="Add Credit Note" open={open} onCancel={() => setOpen(false)} onOk={onSubmit} okText="Save" destroyOnClose>

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Table, Button, Modal, Form, Input, Select, message, Space, Row, Col, Popconfirm, Tooltip, Upload, Typography, Tag } from 'antd';
-import { EditOutlined, DeleteOutlined, LockOutlined, UserAddOutlined, TableOutlined, AppstoreOutlined, PoweroffOutlined, CheckCircleOutlined, UploadOutlined } from '@ant-design/icons';
+import { EditOutlined, DeleteOutlined, LockOutlined, UserAddOutlined, TableOutlined, AppstoreOutlined, PoweroffOutlined, CheckCircleOutlined, UploadOutlined, SearchOutlined } from '@ant-design/icons';
 import api from '../../api/client';
+import { matchesSearch } from '../../utils/search';
 
 const UPLOADS_BASE = import.meta.env.VITE_UPLOADS_BASE || (import.meta.env.VITE_API_URL || 'http://localhost:5000/api').replace(/\/api$/, '/uploads');
 
@@ -48,6 +49,7 @@ function Employees() {
   const [employees, setEmployees] = useState([]);
   const [loading, setLoading] = useState(false);
   const [viewMode, setViewMode] = useState('table');
+  const [search, setSearch] = useState('');
   const [banks, setBanks] = useState([]);
 
   const [addOpen, setAddOpen] = useState(false);
@@ -198,7 +200,7 @@ function Employees() {
     {
       title: <ColHead>Name</ColHead>,
       dataIndex: 'name',
-      render: (v) => <span style={{ fontWeight: 700, fontSize: 14, color: '#0f172a' }}>{v || '—'}</span>,
+      render: (v, row) => <span onClick={() => openEdit(row)} style={{ fontWeight: 700, fontSize: 14, color: '#0f172a', cursor: 'pointer' }}>{v || '—'}</span>,
     },
     {
       title: <ColHead>Email</ColHead>,
@@ -297,9 +299,15 @@ function Employees() {
     },
   ];
 
+  const filteredEmployees = employees.filter((e) => matchesSearch(
+    search, e.name, e.email, e.employeeType,
+    EMPLOYEE_TYPE_OPTIONS.find((t) => t.value === e.employeeType)?.label,
+    ...(e.assignedBanks || []).map((id) => banks.find((b) => b._id === id)?.name),
+  ));
+
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
         <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, color: '#0f172a' }}>Employees</h2>
         <Space wrap>
           <Button icon={<TableOutlined />} type={viewMode === 'table' ? 'primary' : 'default'} onClick={() => setViewMode('table')}>Table</Button>
@@ -310,13 +318,24 @@ function Employees() {
         </Space>
       </div>
 
+      <div className="leads-filter-bar" style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
+        <Input
+          allowClear
+          placeholder="Search name, email, type, bank..."
+          prefix={<SearchOutlined />}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          style={{ width: 280, maxWidth: '100%', flexShrink: 1, borderRadius: 6 }}
+        />
+      </div>
+
       {viewMode === 'table' ? (
         <div style={{ border: '1px solid #e2e8f0', borderRadius: 10, overflowX: 'auto' }}>
           <Table
             size="small"
             rowKey="_id"
             loading={loading}
-            dataSource={employees}
+            dataSource={filteredEmployees}
             columns={columns}
             tableLayout="fixed"
             scroll={{ x: 'max-content' }}
@@ -325,8 +344,8 @@ function Employees() {
         </div>
       ) : (
         <Row gutter={[14, 14]}>
-          {employees.map((row) => (
-            <Col key={row._id} xs={24} sm={12} lg={8}>
+          {filteredEmployees.map((row) => (
+            <Col key={row._id} xs={24} sm={12} lg={8} xxl={6}>
               <div
                 className="lead-card"
                 style={{
@@ -338,7 +357,7 @@ function Employees() {
               >
                 {/* Top row: avatar + info | badges */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 18 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
                     <div style={{
                       width: 44, height: 44, borderRadius: 12,
                       background: row.avatar ? undefined : 'linear-gradient(135deg, #7C3AED 0%, #8b5cf6 100%)',
@@ -349,9 +368,9 @@ function Employees() {
                     }}>
                       {!row.avatar && (row.name || row.email || '?')[0].toUpperCase()}
                     </div>
-                    <div>
+                    <div style={{ minWidth: 0 }}>
                       <div style={{ fontWeight: 700, fontSize: 14, color: '#0f172a', lineHeight: 1.3 }}>{row.name || '—'}</div>
-                      <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>{row.email}</div>
+                      <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2, wordBreak: 'break-word' }}>{row.email}</div>
                     </div>
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
@@ -480,6 +499,7 @@ function Employees() {
             {({ getFieldValue }) => ['sales', 'cpv'].includes(getFieldValue('employeeType')) && (
               <Form.Item name="assignedBanks" label="Assigned Banks" tooltip="New leads for these banks auto-assign to this employee (round-robin if more than one is tagged to the same bank).">
                 <Select
+                  optionFilterProp="label"
                   mode="multiple"
                   placeholder="Select banks this employee handles"
                   options={banks.map((b) => ({ value: b._id, label: b.name }))}
@@ -529,6 +549,7 @@ function Employees() {
             {({ getFieldValue }) => ['sales', 'cpv'].includes(getFieldValue('employeeType')) && (
               <Form.Item name="assignedBanks" label="Assigned Banks" tooltip="New leads for these banks auto-assign to this employee (round-robin if more than one is tagged to the same bank).">
                 <Select
+                  optionFilterProp="label"
                   mode="multiple"
                   placeholder="Select banks this employee handles"
                   options={banks.map((b) => ({ value: b._id, label: b.name }))}

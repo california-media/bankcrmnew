@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Card, Col, Row, Skeleton, Button } from 'antd';
+import { Card, Col, Row, Skeleton, Button, Grid } from 'antd';
 import {
   AuditOutlined,
   CheckCircleOutlined,
@@ -12,8 +12,10 @@ import { useSelector } from 'react-redux';
 import { Link } from 'react-router-dom';
 import api from '../../api/client';
 import NoticeBanner from '../../components/NoticeBanner';
+import { countsAsApproved } from '../../utils/leadViews';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import { PRODUCT_LABELS } from '../../utils/productTypes';
 
 dayjs.extend(relativeTime);
 
@@ -30,7 +32,7 @@ const AVATAR_BG    = ['#ede9fe', '#ddd6fe', '#e0f2fe', '#dcfce7', '#fce7f3', '#f
 const AVATAR_COLOR = ['#4338ca', '#7c3aed', '#0369a1', '#15803d', '#9d174d', '#b45309'];
 const initials = (name) => (name || '?').split(' ').map((w) => w[0]).join('').toUpperCase().slice(0, 2);
 
-function RecentActivity({ leads, loading }) {
+function RecentActivity({ leads, loading, isMobile }) {
   if (loading) {
     return (
       <Card style={{ borderRadius: 16, border: '1px solid #e2e8f0', marginTop: 20 }}>
@@ -44,7 +46,7 @@ function RecentActivity({ leads, loading }) {
       style={{ borderRadius: 16, border: '1px solid #e2e8f0', boxShadow: '0 2px 8px rgba(0,0,0,0.06)', marginTop: 20 }}
       styles={{ body: { padding: 0 } }}
     >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '20px 24px 16px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: isMobile ? '16px 16px 12px' : '20px 24px 16px' }}>
         <div style={{ fontWeight: 700, fontSize: 16, color: '#0f172a' }}>Recent activity</div>
         <Link to="/employee/leads" style={{ display: 'flex', alignItems: 'center', gap: 4, fontWeight: 600, fontSize: 14, color: '#0f172a' }}>
           All leads <ArrowRightOutlined />
@@ -57,28 +59,30 @@ function RecentActivity({ leads, loading }) {
         {recent.map((lead, i) => {
           const st = ACTIVITY_STATUS[lead.status] || ACTIVITY_STATUS.submitted;
           const avatarIdx = i % AVATAR_BG.length;
-          const productLabel = lead.productType === 'credit_card' ? 'Credit Card' : 'Loan';
+          const productLabel = PRODUCT_LABELS[lead.productType] || '—';
           const bankName = lead.bank?.name || '—';
           const amount = lead.loanAmount ? `AED ${Number(lead.loanAmount).toLocaleString()}` : lead.commission ? `AED ${Number(lead.commission).toLocaleString()}` : '';
           return (
             <Link key={lead._id} to={`/employee/leads/${lead._id}`} style={{ display: 'block', textDecoration: 'none' }}>
               <div
-                style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '14px 24px', borderBottom: i < recent.length - 1 ? '1px solid #f1f5f9' : 'none', transition: 'background 0.15s' }}
+                style={{ display: 'flex', alignItems: 'center', gap: isMobile ? 10 : 14, padding: isMobile ? '12px 16px' : '14px 24px', borderBottom: i < recent.length - 1 ? '1px solid #f1f5f9' : 'none', transition: 'background 0.15s' }}
                 onMouseEnter={e => e.currentTarget.style.background = '#fafafa'}
                 onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
               >
-                <div style={{ width: 44, height: 44, borderRadius: '50%', flexShrink: 0, background: AVATAR_BG[avatarIdx], color: AVATAR_COLOR[avatarIdx], display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, fontWeight: 700 }}>
+                <div style={{ width: isMobile ? 36 : 44, height: isMobile ? 36 : 44, borderRadius: '50%', flexShrink: 0, background: AVATAR_BG[avatarIdx], color: AVATAR_COLOR[avatarIdx], display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, fontWeight: 700 }}>
                   {initials(lead.customerName)}
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontWeight: 600, fontSize: 14, color: '#0f172a', marginBottom: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{lead.customerName}</div>
                   <div style={{ fontSize: 12, color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{productLabel} · {bankName}{amount ? ` · ${amount}` : ''}</div>
                 </div>
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '5px 12px', borderRadius: 999, flexShrink: 0, background: st.bg, border: `1.5px solid ${st.border}`, fontSize: 11, fontWeight: 700, letterSpacing: 0.5, color: st.text }}>
-                  <span style={{ width: 7, height: 7, borderRadius: '50%', background: st.dot, flexShrink: 0 }} />
-                  {st.label}
+                <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', alignItems: isMobile ? 'flex-end' : 'center', gap: isMobile ? 4 : 14, flexShrink: 0 }}>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '5px 12px', borderRadius: 999, flexShrink: 0, background: st.bg, border: `1.5px solid ${st.border}`, fontSize: 11, fontWeight: 700, letterSpacing: 0.5, color: st.text }}>
+                    <span style={{ width: 7, height: 7, borderRadius: '50%', background: st.dot, flexShrink: 0 }} />
+                    {st.label}
+                  </div>
+                  <div style={{ fontSize: 12, color: '#94a3b8', whiteSpace: 'nowrap', marginLeft: isMobile ? 0 : 12, flexShrink: 0 }}>{dayjs(lead.updatedAt || lead.createdAt).fromNow()}</div>
                 </div>
-                <div style={{ fontSize: 12, color: '#94a3b8', whiteSpace: 'nowrap', marginLeft: 12, flexShrink: 0 }}>{dayjs(lead.updatedAt || lead.createdAt).fromNow()}</div>
               </div>
             </Link>
           );
@@ -115,6 +119,8 @@ const StatCard = ({ title, value, icon, gradient, shadowColor, loading, link }) 
 
 function EmployeeDashboard() {
   const { user } = useSelector((s) => s.auth);
+  const screens = Grid.useBreakpoint();
+  const isMobile = !screens.md;
   const [leads, setLeads] = useState(null);
 
   useEffect(() => {
@@ -125,7 +131,8 @@ function EmployeeDashboard() {
     ? {
         total: leads.length,
         pending: leads.filter((l) => ['submitted', 'under_review', 'assigned'].includes(l.status)).length,
-        approved: leads.filter((l) => ['approved', 'disbursed'].includes(l.status)).length,
+        // A clawed-back lead is not approved (same as the ?view=approved list this card opens).
+        approved: leads.filter(countsAsApproved).length,
         rejected: leads.filter((l) => l.status === 'rejected').length,
       }
     : null;
@@ -144,11 +151,13 @@ function EmployeeDashboard() {
       <div style={{
         background: 'linear-gradient(135deg, #0c4a6e 0%, #0369a1 55%, #0ea5e9 100%)',
         borderRadius: 16,
-        padding: '28px 32px',
+        padding: isMobile ? '20px 18px' : '28px 32px',
         marginBottom: 24,
         display: 'flex',
         justifyContent: 'space-between',
         alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: 16,
         boxShadow: '0 8px 32px rgba(3,105,161,0.25)',
         position: 'relative',
         overflow: 'hidden',
@@ -156,7 +165,7 @@ function EmployeeDashboard() {
         <div style={{ position: 'absolute', right: -50, top: -50, width: 220, height: 220, borderRadius: '50%', background: 'rgba(255,255,255,0.05)' }} />
         <div style={{ position: 'absolute', right: 100, bottom: -70, width: 160, height: 160, borderRadius: '50%', background: 'rgba(255,255,255,0.04)' }} />
         <div>
-          <div style={{ fontSize: 22, fontWeight: 800, color: '#fff', marginBottom: 4 }}>
+          <div style={{ fontSize: isMobile ? 18 : 22, fontWeight: 800, color: '#fff', marginBottom: 4 }}>
             Welcome, {user.name || user.email} 👋
           </div>
           <div style={{ fontSize: 13, color: 'rgba(255,255,255,0.68)' }}>
@@ -184,7 +193,7 @@ function EmployeeDashboard() {
       </Row>
 
       {/* Recent Activity */}
-      <RecentActivity leads={leads} loading={leads === null} />
+      <RecentActivity leads={leads} loading={leads === null} isMobile={isMobile} />
     </>
   );
 }

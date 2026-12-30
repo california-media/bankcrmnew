@@ -38,8 +38,8 @@ function SetPassword() {
   }
 
   return (
-    <div style={{ minHeight: '100vh', display: 'flex', justifyContent: 'center', alignItems: 'center', background: '#f0f2f5' }}>
-      <Card style={{ width: 440 }}>
+    <div style={{ minHeight: '100vh', boxSizing: 'border-box', display: 'flex', justifyContent: 'center', alignItems: 'center', background: '#f0f2f5', padding: 16 }}>
+      <Card style={{ width: 440, maxWidth: '100%' }}>
         <Typography.Title level={3} style={{ textAlign: 'center', marginBottom: 4 }}>Activate Account</Typography.Title>
         {invite && (
           <Typography.Paragraph style={{ textAlign: 'center', color: '#888' }}>

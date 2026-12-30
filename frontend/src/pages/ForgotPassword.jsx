@@ -26,6 +26,7 @@ export default function ForgotPassword() {
   return (
     <div style={{
       minHeight: '100vh',
+      boxSizing: 'border-box',
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',

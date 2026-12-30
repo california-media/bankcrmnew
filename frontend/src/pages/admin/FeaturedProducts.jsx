@@ -1,7 +1,7 @@
 import { useEffect, useState, useMemo, useContext, createContext } from 'react';
 import {
   Button, Table, Modal, Form, Input, Select, Space,
-  Popconfirm, Typography, message, Divider, Upload, Switch, Tag,
+  Popconfirm, Typography, message, Divider, Upload, Switch, Tag, Row, Col,
 } from 'antd';
 import { PlusOutlined, EditOutlined, DeleteOutlined, MinusCircleOutlined, UploadOutlined, CopyOutlined, HolderOutlined } from '@ant-design/icons';
 import { DndContext } from '@dnd-kit/core';
@@ -43,7 +43,7 @@ function SortableRow(props) {
     ...props.style,
     transform: CSS.Translate.toString(transform),
     transition,
-    ...(isDragging ? { position: 'relative', zIndex: 9999, background: '#fafafa' } : {}),
+    ...(isDragging && props['data-row-key'] != null ? { position: 'relative', zIndex: 9999, background: '#fafafa' } : {}),
   };
   const contextValue = useMemo(() => ({ setActivatorNodeRef, listeners }), [setActivatorNodeRef, listeners]);
   return (
@@ -201,12 +201,12 @@ function FeaturedProducts() {
       title: 'Image',
       width: 70,
       render: (_, row) => row.image
-        ? <img src={`${UPLOADS_BASE}/featured-products/${row.image}`} alt="" style={{ width: 52, height: 34, objectFit: 'contain', borderRadius: 4, border: '1px solid #e2e8f0' }} />
+        ? <img src={`${UPLOADS_BASE}/featured-products/${row.image}`} alt="" onClick={() => openEdit(row)} style={{ width: 52, height: 34, objectFit: 'contain', borderRadius: 4, border: '1px solid #e2e8f0', cursor: 'pointer' }} />
         : <span style={{ color: '#cbd5e1', fontSize: 12 }}>—</span>,
     },
     { title: 'Order', width: 70, render: (_, __, index) => index + 1 },
     { title: 'Bank', dataIndex: 'bankName' },
-    { title: 'Title', dataIndex: 'productTitle', render: (v) => <span style={{ fontWeight: 600 }}>{v}</span> },
+    { title: 'Title', dataIndex: 'productTitle', render: (v, row) => <span onClick={() => openEdit(row)} style={{ fontWeight: 600, cursor: 'pointer' }}>{v}</span> },
     { title: 'Rank Label', dataIndex: 'rankLabel', render: (v) => v ? <Tag>{v}</Tag> : '—' },
     {
       title: 'Visible',
@@ -232,7 +232,7 @@ function FeaturedProducts() {
 
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
         <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, color: '#0f172a' }}>Featured Products</h2>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>Add Featured Product</Button>
       </div>
@@ -267,17 +267,23 @@ function FeaturedProducts() {
         width={760}
       >
         <Form form={form} layout="vertical">
-          <Space size={16} align="start" style={{ display: 'flex' }}>
-            <Form.Item name="bankName" label="Bank Name" rules={[{ required: true, message: 'Required' }]} style={{ flex: 1 }}>
-              <Input placeholder="e.g. First Abu Dhabi Bank" />
-            </Form.Item>
-            <Form.Item name="productTitle" label="Product Title" rules={[{ required: true, message: 'Required' }]} style={{ flex: 1 }}>
-              <Input placeholder="e.g. FAB Z Card" />
-            </Form.Item>
-            <Form.Item name="rankLabel" label="Rank Label" style={{ flex: 1 }}>
-              <Input placeholder="e.g. #02 · High demand" />
-            </Form.Item>
-          </Space>
+          <Row gutter={16}>
+            <Col xs={24} sm={8}>
+              <Form.Item name="bankName" label="Bank Name" rules={[{ required: true, message: 'Required' }]}>
+                <Input placeholder="e.g. First Abu Dhabi Bank" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={8}>
+              <Form.Item name="productTitle" label="Product Title" rules={[{ required: true, message: 'Required' }]}>
+                <Input placeholder="e.g. FAB Z Card" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={8}>
+              <Form.Item name="rankLabel" label="Rank Label">
+                <Input placeholder="e.g. #02 · High demand" />
+              </Form.Item>
+            </Col>
+          </Row>
 
           <Space size={16} align="start" style={{ display: 'flex' }}>
             <Form.Item name="isVisible" label="Visible on Website" valuePropName="checked" style={{ width: 160 }}>
@@ -306,42 +312,60 @@ function FeaturedProducts() {
           </Space>
 
           <Divider orientation="left" style={{ fontSize: 13 }}>Promo Badge</Divider>
-          <Space size={16} align="start" style={{ display: 'flex' }}>
-            <Form.Item name="promoText" label="Card Promo Text" style={{ flex: 1 }}>
-              <Input placeholder="e.g. Save big on streaming, gaming & living, no annual fees!" />
-            </Form.Item>
-            <Form.Item name="modalPromoText" label="Modal Promo Text (optional, defaults to Card Promo Text)" style={{ flex: 1 }}>
-              <Input placeholder="Leave blank to reuse Card Promo Text" />
-            </Form.Item>
-            <Form.Item name="promoColor" label="Promo Color (hex, optional)" style={{ width: 160 }}>
-              <Input placeholder="#005a9c" />
-            </Form.Item>
-          </Space>
+          <Row gutter={16}>
+            <Col xs={24} sm={9}>
+              <Form.Item name="promoText" label="Card Promo Text">
+                <Input placeholder="e.g. Save big on streaming, gaming & living, no annual fees!" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={9}>
+              <Form.Item name="modalPromoText" label="Modal Promo Text (optional, defaults to Card Promo Text)">
+                <Input placeholder="Leave blank to reuse Card Promo Text" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={6}>
+              <Form.Item name="promoColor" label="Promo Color (hex, optional)">
+                <Input placeholder="#005a9c" />
+              </Form.Item>
+            </Col>
+          </Row>
 
           <Divider orientation="left" style={{ fontSize: 13 }}>Key Stats</Divider>
-          <Space size={16} align="start" style={{ display: 'flex' }}>
-            <Form.Item name="stat1Label" label="Stat 1 Label" style={{ flex: 1 }}>
-              <Input placeholder="e.g. Annual Fee" />
-            </Form.Item>
-            <Form.Item name="stat1Value" label="Stat 1 Value" style={{ flex: 1 }}>
-              <Input placeholder="e.g. AED 100 (1st year free)" />
-            </Form.Item>
-            <Form.Item name="stat2Label" label="Stat 2 Label" style={{ flex: 1 }}>
-              <Input placeholder="e.g. Interest Rate" />
-            </Form.Item>
-            <Form.Item name="stat2Value" label="Stat 2 Value" style={{ flex: 1 }}>
-              <Input placeholder="e.g. 1.99%" />
-            </Form.Item>
-          </Space>
+          <Row gutter={16}>
+            <Col xs={24} sm={12} md={6}>
+              <Form.Item name="stat1Label" label="Stat 1 Label">
+                <Input placeholder="e.g. Annual Fee" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12} md={6}>
+              <Form.Item name="stat1Value" label="Stat 1 Value">
+                <Input placeholder="e.g. AED 100 (1st year free)" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12} md={6}>
+              <Form.Item name="stat2Label" label="Stat 2 Label">
+                <Input placeholder="e.g. Interest Rate" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12} md={6}>
+              <Form.Item name="stat2Value" label="Stat 2 Value">
+                <Input placeholder="e.g. 1.99%" />
+              </Form.Item>
+            </Col>
+          </Row>
 
-          <Space size={16} align="start" style={{ display: 'flex' }}>
-            <Form.Item name="tagline" label="Tagline" style={{ flex: 1 }}>
-              <Input placeholder="e.g. Free Careem Plus, 20% off Netflix & streaming, 0% FX fees & more." />
-            </Form.Item>
-            <Form.Item name="referUrl" label="Refer Now Link" style={{ flex: 1 }}>
-              <Input placeholder="mysilah-redesign.html" />
-            </Form.Item>
-          </Space>
+          <Row gutter={16}>
+            <Col xs={24} sm={12}>
+              <Form.Item name="tagline" label="Tagline">
+                <Input placeholder="e.g. Free Careem Plus, 20% off Netflix & streaming, 0% FX fees & more." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item name="referUrl" label="Refer Now Link">
+                <Input placeholder="mysilah-redesign.html" />
+              </Form.Item>
+            </Col>
+          </Row>
 
           <Divider orientation="left" style={{ fontSize: 13 }}>Modal — Product Benefits</Divider>
           <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 12 }}>
@@ -365,12 +389,12 @@ function FeaturedProducts() {
                       {(bullets, { add: addBullet, remove: removeBullet }) => (
                         <>
                           {bullets.map(({ key: bKey, name: bName }) => (
-                            <Space key={bKey} align="baseline" style={{ display: 'flex', marginBottom: 8 }}>
-                              <Form.Item name={bName} rules={[{ required: true, message: 'Required' }]} style={{ marginBottom: 0, width: 500 }}>
+                            <div key={bKey} style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8 }}>
+                              <Form.Item name={bName} rules={[{ required: true, message: 'Required' }]} style={{ marginBottom: 0, width: 500, minWidth: 0 }}>
                                 <Input placeholder="Bullet text, use **bold** where needed" />
                               </Form.Item>
                               <MinusCircleOutlined onClick={() => removeBullet(bName)} style={{ color: '#ff4d4f', cursor: 'pointer' }} />
-                            </Space>
+                            </div>
                           ))}
                           <Button type="dashed" size="small" onClick={() => addBullet()} icon={<PlusOutlined />}>Add Bullet</Button>
                         </>
@@ -438,12 +462,12 @@ function FeaturedProducts() {
                             {(bullets, { add: addBullet, remove: removeBullet }) => (
                               <>
                                 {bullets.map(({ key: bKey, name: bName }) => (
-                                  <Space key={bKey} align="baseline" style={{ display: 'flex', marginBottom: 8 }}>
-                                    <Form.Item name={bName} rules={[{ required: true, message: 'Required' }]} style={{ marginBottom: 0, width: 500 }}>
+                                  <div key={bKey} style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8 }}>
+                                    <Form.Item name={bName} rules={[{ required: true, message: 'Required' }]} style={{ marginBottom: 0, width: 500, minWidth: 0 }}>
                                       <Input placeholder="Bullet text, use **bold** where needed" />
                                     </Form.Item>
                                     <MinusCircleOutlined onClick={() => removeBullet(bName)} style={{ color: '#ff4d4f', cursor: 'pointer' }} />
-                                  </Space>
+                                  </div>
                                 ))}
                                 <Button type="dashed" size="small" onClick={() => addBullet()} icon={<PlusOutlined />}>Add Bullet</Button>
                               </>

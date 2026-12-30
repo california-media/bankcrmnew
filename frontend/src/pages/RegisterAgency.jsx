@@ -1,17 +1,63 @@
 import { useEffect, useState } from 'react';
-import { Card, Form, Input, Button, Typography, Alert, Checkbox, Result, Select, Segmented } from 'antd';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Card, Form, Input, Button, Typography, Alert, Checkbox, Result, Select, Segmented, Grid } from 'antd';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { registerAgency, clearError, sendOtp, verifyOtp, resetOtp, setOtpError } from '../store/slices/authSlice';
 import { validateUAELocalPhone, toFullUAEPhone } from '../utils/validatePhone';
+
+const API_BASE = import.meta.env.VITE_API_URL?.replace(/\/api$/, '');
+
+// The three accounts this page registers, by their ?type= (all wait for admin approval).
+const KINDS = {
+  agency: {
+    accountType: 'agency',
+    choice: 'Agency',
+    title: 'Agency Registration',
+    note: 'Admin will review and approve your registration.',
+  },
+  small: {
+    accountType: 'small_agency',
+    choice: 'Small Agency',
+    title: 'Small Agency Registration',
+    note: 'For a company that brings leads, with its own agents. MySilah checks and approves your registration first.',
+  },
+  super: {
+    accountType: 'super_agent',
+    choice: 'Super Referral Partner',
+    title: 'Super Referral Partner Registration',
+    note: 'Admin will review and approve your registration.',
+  },
+};
+
+const SUBMITTED_TEXT = {
+  agency: "Your agency registration is pending admin approval. You'll be able to login once approved.",
+  small_agency: "Your Small Agency registration is sent. MySilah checks and approves it first. You'll be able to login once approved.",
+  super_agent: "Your Super Referral Partner registration is pending admin approval. You'll be able to login once approved.",
+};
+
+// The form fields a UAE PASS sign-up fills in (Register hands the signed prefill over).
+const prefillFields = (prefill) => {
+  try {
+    const { name, email, phone } = JSON.parse(atob(prefill.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return { name, email, phone: String(phone || '').replace(/\D/g, '').replace(/^(00971|971|0)/, '') };
+  } catch {
+    return {};
+  }
+};
 
 function RegisterAgency() {
   const dispatch = useDispatch();
   const { status, error, otpStatus, otpError, phoneVerifyToken } = useSelector((s) => s.auth);
   const [form] = Form.useForm();
-  const [submitted, setSubmitted] = useState(null); // null | 'agency' | 'super_agent'
+  const screens = Grid.useBreakpoint();
+  const isPhone = !screens.sm;
+  const [submitted, setSubmitted] = useState(null); // null | the account type that was registered
   const [searchParams] = useSearchParams();
-  const [isSuper, setIsSuper] = useState(searchParams.get('type') === 'super');
+  const [kind, setKind] = useState(KINDS[searchParams.get('type')] ? searchParams.get('type') : 'agency');
+  const isSmall = kind === 'small';
+  // Back from UAE PASS: the signed prefill, or why it failed (small agency sign-up only).
+  const { uaepassPrefill, uaepassError } = useLocation().state || {};
+  const [prefilled] = useState(() => (uaepassPrefill ? prefillFields(uaepassPrefill) : {}));
   const [otpDigits, setOtpDigits] = useState(['', '', '', '', '', '']);
   const [resendTimer, setResendTimer] = useState(60);
   const [canResend, setCanResend] = useState(false);
@@ -68,8 +114,9 @@ function RegisterAgency() {
     }
     const result = await dispatch(registerAgency({
       name:         values.name,
-      accountType:  isSuper ? 'super_agent' : 'agency',
-      ...(isSuper ? {} : { companyName: values.companyName, tradeLicense: values.tradeLicense }),
+      accountType:  KINDS[kind].accountType,
+      ...(kind === 'super' ? {} : { companyName: values.companyName, tradeLicense: values.tradeLicense }),
+      ...(isSmall && uaepassPrefill ? { uaepassPrefill } : {}),
       email:        values.email,
       phone:        values.phone ? toFullUAEPhone(values.phone) : undefined,
       password:     values.password,
@@ -80,16 +127,20 @@ function RegisterAgency() {
     if (!result.error) setSubmitted(result.payload?.accountType || 'agency');
   };
 
+  // UAE PASS answers on /register; the flag brings a failed sign-up back to this page.
+  const handleUaePass = () => {
+    try { sessionStorage.setItem('signupAccount', 'small_agency'); } catch { /* only the way back is lost */ }
+    window.location.href = `${API_BASE}/api/auth/uaepass/init?account=small_agency`;
+  };
+
   if (submitted) {
     return (
-      <div style={{ minHeight: '100vh', display: 'flex', justifyContent: 'center', alignItems: 'center', background: '#f0f2f5', padding: '16px' }}>
+      <div style={{ minHeight: '100vh', boxSizing: 'border-box', display: 'flex', justifyContent: 'center', alignItems: 'center', background: '#f0f2f5', padding: '16px' }}>
         <Card style={{ width: 480, maxWidth: '100%', textAlign: 'center' }}>
           <Result
             status="success"
             title="Registration Submitted!"
-            subTitle={submitted === 'super_agent'
-              ? "Your Super Referral Partner registration is pending admin approval. You'll be able to login once approved."
-              : "Your agency registration is pending admin approval. You'll be able to login once approved."}
+            subTitle={SUBMITTED_TEXT[submitted] || SUBMITTED_TEXT.agency}
             extra={<Link to="/login"><Button type="primary">Go to Login</Button></Link>}
           />
         </Card>
@@ -100,28 +151,32 @@ function RegisterAgency() {
   const itemStyle = { marginBottom: 10 };
 
   return (
-    <div style={{ minHeight: '100vh', display: 'flex', justifyContent: 'center', alignItems: 'center', background: '#f0f2f5', padding: '16px' }}>
+    <div style={{ minHeight: '100vh', boxSizing: 'border-box', display: 'flex', justifyContent: 'center', alignItems: 'center', background: '#f0f2f5', padding: '16px' }}>
       <Card style={{ width: 460, maxWidth: '100%' }} styles={{ body: { padding: '20px 24px' } }}>
         <div style={{ textAlign: 'center', marginBottom: 16 }}>
           <img src="/mysilah.svg" alt="Inizio Global" style={{ height: 40, width: 'auto', objectFit: 'contain' }} />
         </div>
         <Typography.Title level={4} style={{ textAlign: 'center', marginBottom: 10, fontWeight: 600 }}>
-          {isSuper ? 'Super Referral Partner Registration' : 'Agency Registration'}
+          {KINDS[kind].title}
         </Typography.Title>
         <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
           <Segmented
-            value={isSuper ? 'super' : 'agency'}
-            onChange={(v) => setIsSuper(v === 'super')}
-            options={[{ label: 'Register as Agency', value: 'agency' }, { label: 'Register as Super Referral Partner', value: 'super' }]}
+            block={isPhone}
+            orientation={isPhone ? 'vertical' : 'horizontal'}
+            value={kind}
+            onChange={setKind}
+            options={Object.entries(KINDS).map(([value, k]) => ({ label: k.choice, value }))}
           />
         </div>
         <Typography.Paragraph style={{ textAlign: 'center', color: '#888', marginBottom: 16, fontSize: 13 }}>
-          Admin will review and approve your registration.
+          {KINDS[kind].note}
         </Typography.Paragraph>
 
         {error && <Alert type="error" message={error} style={{ marginBottom: 10 }} onClose={() => dispatch(clearError())} closable />}
+        {isSmall && uaepassError && <Alert type="error" message={uaepassError} style={{ marginBottom: 10 }} closable />}
+        {isSmall && uaepassPrefill && <Alert type="success" showIcon message="UAE PASS verified. Complete your registration below." style={{ marginBottom: 10 }} />}
 
-        <Form form={form} layout="vertical" onFinish={onFinish}>
+        <Form form={form} layout="vertical" onFinish={onFinish} initialValues={prefilled}>
           <Form.Item name="name" rules={[{ required: true, message: 'Full name required' }]} style={itemStyle}>
             <Input placeholder="Full Name *" />
           </Form.Item>
@@ -144,7 +199,7 @@ function RegisterAgency() {
           {otpError && <Alert type="error" message={otpError} style={{ marginBottom: 8 }} />}
           {(otpStatus === 'sent' || otpStatus === 'verifying') && (
             <div style={{ marginBottom: 10 }}>
-              <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
                 {otpDigits.map((digit, i) => (
                   <Input
                     key={i}
@@ -172,7 +227,7 @@ function RegisterAgency() {
           <Form.Item name="email" rules={[{ required: true, type: 'email', message: 'Valid email required' }]} style={itemStyle}>
             <Input placeholder="Email *" />
           </Form.Item>
-          {!isSuper && (
+          {kind !== 'super' && (
             <>
               <Form.Item name="companyName" rules={[{ required: true, message: 'Company name required' }]} style={itemStyle}>
                 <Input placeholder="Company Name *" />
@@ -182,11 +237,13 @@ function RegisterAgency() {
               </Form.Item>
             </>
           )}
-          <Form.Item name="emiratesId" style={itemStyle}>
-            <Input placeholder="Emirates ID — 784-XXXX-XXXXXXX-X" />
-          </Form.Item>
+          {!isSmall && (
+            <Form.Item name="emiratesId" style={itemStyle}>
+              <Input placeholder="Emirates ID — 784-XXXX-XXXXXXX-X" />
+            </Form.Item>
+          )}
           <Form.Item name="city" rules={[{ required: true, message: 'City required' }]} style={itemStyle}>
-            <Select placeholder="City *">
+            <Select showSearch optionFilterProp="children" placeholder="City *">
               <Select.Option value="Abu Dhabi">Abu Dhabi</Select.Option>
               <Select.Option value="Dubai">Dubai</Select.Option>
               <Select.Option value="Sharjah">Sharjah</Select.Option>
@@ -208,6 +265,22 @@ function RegisterAgency() {
           <Button type="primary" htmlType="submit" loading={status === 'loading'} block>
             Submit for Approval
           </Button>
+          {isSmall && !uaepassPrefill && (
+            <>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '10px 0 8px' }}>
+                <div style={{ flex: 1, height: 1, background: '#E8E8EE' }} />
+                <span style={{ fontSize: 12, color: '#9AA0B4', whiteSpace: 'nowrap' }}>or sign up with UAE PASS</span>
+                <div style={{ flex: 1, height: 1, background: '#E8E8EE' }} />
+              </div>
+              <Button
+                block shape="round" onClick={handleUaePass}
+                icon={<img src="/uae-logo.png" alt="" style={{ height: 26, width: 'auto', objectFit: 'contain' }} />}
+                style={{ height: 44, fontSize: 17, fontWeight: 600, color: '#0B0F1E', borderColor: '#000' }}
+              >
+                Sign up with UAE PASS
+              </Button>
+            </>
+          )}
         </Form>
 
         <Typography.Paragraph style={{ textAlign: 'center', marginTop: 12, marginBottom: 0, fontSize: 13 }}>

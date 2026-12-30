@@ -8,7 +8,21 @@ import QuillEditor from '../../components/QuillEditor';
 import api from '../../api/client';
 import BulkToggleBar from '../../components/BulkToggleBar';
 import { aed } from '../../utils/dirham';
+import ProductImageUpload from '../../components/ProductImageUpload';
+import productImageUrl, { initialImageList, saveProductImage } from '../../utils/productImage';
 
+// Same toolbar as the card content editors: the link button opens one box for the link's text and URL.
+const PRODUCT_EDITOR_OPTIONS = {
+  modules: {
+    toolbar: [
+      [{ header: [2, 3, false] }],
+      ['bold', 'italic'],
+      [{ list: 'ordered' }, { list: 'bullet' }],
+      ['link'],
+      ['clean'],
+    ],
+  },
+};
 
 const pct = (n) => `${Number(n || 0)}%`;
 
@@ -24,6 +38,12 @@ const LOAN_CATEGORIES = [
   { value: 'stl',       label: 'STL Loan' },
   { value: 'pos_loan',  label: 'POS Loan' },
 ];
+
+// Buyout / Fresh / PDC / STL are no longer offered as categories (removed
+// from the filter and the add/edit form). They stay in LOAN_CATEGORIES only
+// so any older product still saved with one shows a proper label.
+const RETIRED_CATEGORIES = ['buyout', 'fresh', 'pdc', 'stl'];
+const CATEGORY_OPTIONS = LOAN_CATEGORIES.filter((c) => !RETIRED_CATEGORIES.includes(c.value));
 
 const CATEGORY_COLOR = {
   personal:  'cyan',
@@ -50,8 +70,10 @@ function LoanProducts() {
   const [loanSearch, setLoanSearch] = useState('');
   const [bankFilter, setBankFilter] = useState(null);
   const [agencyFilter, setAgencyFilter] = useState(null);
+  const [categoryFilter, setCategoryFilter] = useState(null);
   const [benefitsHtml, setBenefitsHtml] = useState('');
   const [feesHtml, setFeesHtml] = useState('');
+  const [imageList, setImageList] = useState([]);
   const [form] = Form.useForm();
 
   const load = async () => {
@@ -78,6 +100,7 @@ function LoanProducts() {
     form.setFieldsValue({ isActive: true, agentVisible: true, sendConsent: true, websiteVisible: true });
     setBenefitsHtml('');
     setFeesHtml('');
+    setImageList([]);
     setOpen(true);
   };
   const openEdit = (l) => {
@@ -121,6 +144,7 @@ function LoanProducts() {
     });
     setBenefitsHtml(l.benefits || '');
     setFeesHtml(l.feesEligibility || '');
+    setImageList(initialImageList('loan', l));
     setOpen(true);
   };
 
@@ -130,12 +154,14 @@ function LoanProducts() {
       const strVal = values.salaryTransferRequired;
       values.salaryTransferRequired = strVal === 'yes' ? true : strVal === 'no' ? false : null;
       const payload = { ...values, benefits: benefitsHtml, feesEligibility: feesHtml };
-      if (editing) {
-        await api.put(`/loan-products/${editing._id}`, payload);
-        message.success('Loan product updated');
-      } else {
-        await api.post('/loan-products', payload);
-        message.success('Loan product created');
+      const { data: saved } = editing
+        ? await api.put(`/loan-products/${editing._id}`, payload)
+        : await api.post('/loan-products', payload);
+      try {
+        await saveProductImage('/loan-products', saved._id, imageList, !!editing?.productImage);
+        message.success(editing ? 'Loan product updated' : 'Loan product created');
+      } catch (err) {
+        message.warning(`Loan product saved, but the image failed: ${err.response?.data?.message || err.message}`);
       }
       setOpen(false);
       load();
@@ -214,7 +240,14 @@ function LoanProducts() {
   const agencyOptions = agencies.map((a) => ({ value: a._id, label: a.name || a.email }));
 
   const columns = [
-    { title: 'Loan Name', dataIndex: 'name', render: (v) => <span style={{ fontWeight: 600 }}>{v}</span> },
+    {
+      title: 'Image',
+      width: 70,
+      render: (_, row) => row.productImage
+        ? <img src={productImageUrl('loan', row)} alt="" onClick={() => openEdit(row)} style={{ width: 52, height: 34, objectFit: 'contain', borderRadius: 4, border: '1px solid #e2e8f0', cursor: 'pointer' }} />
+        : <span style={{ color: '#cbd5e1', fontSize: 12 }}>—</span>,
+    },
+    { title: 'Loan Name', dataIndex: 'name', render: (v, row) => <span onClick={() => openEdit(row)} style={{ fontWeight: 600, cursor: 'pointer' }}>{v}</span> },
     {
       title: 'Category',
       dataIndex: 'loanCategory',
@@ -305,9 +338,9 @@ function LoanProducts() {
 
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
         <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, color: '#0f172a' }}>Loan Products</h2>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>Add Loan</Button>
         </div>
       </div>
@@ -322,6 +355,7 @@ function LoanProducts() {
           style={{ width: 260, maxWidth: '100%', flexShrink: 1, borderRadius: 6 }}
         />
         <Select
+          showSearch optionFilterProp="label"
           allowClear
           placeholder="All Banks"
           value={bankFilter}
@@ -330,11 +364,21 @@ function LoanProducts() {
           style={{ width: 180, maxWidth: '100%', flexShrink: 1, borderRadius: 6 }}
         />
         <Select
+          showSearch optionFilterProp="label"
           allowClear
           placeholder="All Agencies"
           value={agencyFilter}
           onChange={setAgencyFilter}
           options={agencies.map((a) => ({ value: a._id, label: a.name }))}
+          style={{ width: 180, maxWidth: '100%', flexShrink: 1 }}
+        />
+        <Select
+          showSearch optionFilterProp="label"
+          allowClear
+          placeholder="All Categories"
+          value={categoryFilter}
+          onChange={setCategoryFilter}
+          options={CATEGORY_OPTIONS}
           style={{ width: 180, maxWidth: '100%', flexShrink: 1 }}
         />
       </div>
@@ -347,6 +391,7 @@ function LoanProducts() {
           }
           if (bankFilter && l.bank?._id !== bankFilter) return false;
           if (agencyFilter && l.agency?._id !== agencyFilter) return false;
+          if (categoryFilter && l.loanCategory !== categoryFilter) return false;
           return true;
         })} columns={columns} />
       </div>
@@ -365,7 +410,7 @@ function LoanProducts() {
             <Input placeholder="e.g. Emirates NBD Personal Loan" />
           </Form.Item>
           <Form.Item name="loanCategory" label="Loan Category" rules={[{ required: true, message: 'Loan category is required' }]}>
-            <Select options={LOAN_CATEGORIES} placeholder="Select category" />
+            <Select showSearch optionFilterProp="label" options={CATEGORY_OPTIONS} placeholder="Select category" />
           </Form.Item>
           <Form.Item name="bank" label="Bank" rules={[{ required: true, message: 'Bank is required' }]}>
             <Select
@@ -398,31 +443,33 @@ function LoanProducts() {
             />
           </Form.Item>
 
+          <ProductImageUpload label="Loan Image" fileList={imageList} setFileList={setImageList} />
+
           <Divider orientation="left" style={{ fontSize: 13 }}>Bank Product Info</Divider>
           <Row gutter={12}>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="loanType" label="Loan Type">
                 <Select options={[{ value: 'Conventional', label: 'Conventional' }, { value: 'Islamic', label: 'Islamic' }]} />
               </Form.Item>
             </Col>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="rateBasis" label="Rate Basis">
                 <Select options={[{ value: 'reducing', label: 'Reducing Balance' }, { value: 'flat', label: 'Flat Rate' }, { value: 'fixed', label: 'Fixed' }]} />
               </Form.Item>
             </Col>
           </Row>
           <Row gutter={12}>
-            <Col span={8}>
+            <Col xs={24} sm={8}>
               <Form.Item name="rateMin" label="Rate Min (%)">
                 <InputNumber min={0} max={100} step={0.01} precision={2} style={{ width: '100%' }} placeholder="2.00" />
               </Form.Item>
             </Col>
-            <Col span={8}>
+            <Col xs={24} sm={8}>
               <Form.Item name="rateMax" label="Rate Max (%)">
                 <InputNumber min={0} max={100} step={0.01} precision={2} style={{ width: '100%' }} placeholder="10.00" />
               </Form.Item>
             </Col>
-            <Col span={8}>
+            <Col xs={24} sm={8}>
               <Form.Item name="rateType" label="Rate Label">
                 <Input placeholder="e.g. Flat Profit Rate" />
               </Form.Item>
@@ -432,34 +479,34 @@ function LoanProducts() {
             <Input placeholder="e.g. 2.00%–10.00% flat p.a." />
           </Form.Item>
           <Row gutter={12}>
-            <Col span={8}>
+            <Col xs={24} sm={8}>
               <Form.Item name="tenureMaxMonths" label="Max Tenure (months)">
                 <InputNumber min={0} style={{ width: '100%' }} placeholder="48" />
               </Form.Item>
             </Col>
-            <Col span={8}>
+            <Col xs={24} sm={8}>
               <Form.Item name="minSalary" label="Min Salary (AED)">
                 <InputNumber min={0} step={500} style={{ width: '100%' }} placeholder="8000" />
               </Form.Item>
             </Col>
-            <Col span={8}>
+            <Col xs={24} sm={8}>
               <Form.Item name="maxAmountNum" label="Max Amount (AED)">
                 <InputNumber min={0} step={100000} style={{ width: '100%' }} placeholder="4000000" />
               </Form.Item>
             </Col>
           </Row>
           <Row gutter={12}>
-            <Col span={8}>
+            <Col xs={24} sm={8}>
               <Form.Item name="minTurnover" label="Min Business Turnover (AED)">
                 <InputNumber min={0} step={50000} style={{ width: '100%' }} placeholder="500000" />
               </Form.Item>
             </Col>
-            <Col span={8}>
+            <Col xs={24} sm={8}>
               <Form.Item name="minPosHistoryMonths" label="Min POS History (months)">
                 <InputNumber min={0} style={{ width: '100%' }} placeholder="6" />
               </Form.Item>
             </Col>
-            <Col span={8}>
+            <Col xs={24} sm={8}>
               <Form.Item name="collateralRequired" label="Collateral Required" valuePropName="checked" style={{ marginTop: 4 }}>
                 <Switch checkedChildren="Required" unCheckedChildren="Not Required" />
               </Form.Item>
@@ -469,38 +516,38 @@ function LoanProducts() {
             <Input placeholder="e.g. AED 4M for Nationals · AED 3M for Expats" />
           </Form.Item>
           <Row gutter={12}>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="salaryTransferRequired" label="Salary Transfer">
                 <Select options={[{ value: 'yes', label: 'Required' }, { value: 'no', label: 'Not Required' }, { value: 'varies', label: 'Varies' }]} />
               </Form.Item>
             </Col>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="tags" label="Tags">
-                <Select mode="multiple" options={[{ value: 'fast', label: 'Fast Approval' }, { value: 'national', label: 'UAE Nationals' }]} placeholder="Select tags" />
+                <Select optionFilterProp="label" mode="multiple" options={[{ value: 'fast', label: 'Fast Approval' }, { value: 'national', label: 'UAE Nationals' }]} placeholder="Select tags" />
               </Form.Item>
             </Col>
           </Row>
 
           <Divider orientation="left" style={{ fontSize: 13 }}>Fees &amp; Charges</Divider>
           <Row gutter={12}>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="processingFee" label="Processing Fee">
                 <Input placeholder="e.g. 0.7875%–1.05% of finance amount" />
               </Form.Item>
             </Col>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="earlySettlement" label="Early Settlement">
                 <Input placeholder="e.g. 1.05% of outstanding balance" />
               </Form.Item>
             </Col>
           </Row>
           <Row gutter={12}>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="lateFee" label="Late Payment Fee">
                 <Input placeholder="e.g. AED 210" />
               </Form.Item>
             </Col>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="disclosedNote" label="Disclosed Note (warning)">
                 <Input placeholder="e.g. Rate valid until 30 Jun 2026" />
               </Form.Item>
@@ -509,12 +556,12 @@ function LoanProducts() {
 
           <Divider orientation="left" style={{ fontSize: 13 }}>Source</Divider>
           <Row gutter={12}>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="sourceLabel" label="Source Label">
                 <Input placeholder="e.g. emiratesislamic.ae" />
               </Form.Item>
             </Col>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="source" label="Source URL">
                 <Input placeholder="https://..." />
               </Form.Item>
@@ -576,6 +623,10 @@ function LoanProducts() {
                     <Form.Item {...restField} name={[name, 'agencyOverride']} hidden>
                       <InputNumber />
                     </Form.Item>
+                    {/* The level's fixed id: amounts agreed with a small agency hang on it */}
+                    <Form.Item {...restField} name={[name, 'level']} hidden>
+                      <Input />
+                    </Form.Item>
                     <MinusCircleOutlined
                       onClick={() => remove(name)}
                       style={{ color: '#ff4d4f', marginTop: 28, cursor: 'pointer' }}
@@ -591,34 +642,38 @@ function LoanProducts() {
 
           <Divider orientation="left" style={{ fontSize: 13 }}>Redirect Link</Divider>
           <Row gutter={16}>
-            <Col span={14}>
-              <Form.Item name="redirectUrl" label="Redirect URL after submission">
+            <Col xs={24} md={14}>
+              <Form.Item
+                name="redirectUrl"
+                label="Redirect URL after submission"
+                tooltip="Write {LEAD_NUMBER} anywhere in the link (e.g. utm_term={LEAD_NUMBER}). When a client is redirected it's replaced with their lead number, like LD-944913-0005, so the partner can match the client to our lead."
+              >
                 <Input placeholder="https://app.mysilah.ae/apply/..." />
               </Form.Item>
             </Col>
-            <Col span={5}>
+            <Col xs={12} md={5}>
               <Form.Item name="redirectActive" label="Redirect Active" valuePropName="checked">
                 <Switch />
               </Form.Item>
             </Col>
-            <Col span={5}>
+            <Col xs={12} md={5}>
               <Form.Item name="isActive" label="Product Active" valuePropName="checked">
                 <Switch checkedChildren="Active" unCheckedChildren="Inactive" />
               </Form.Item>
             </Col>
           </Row>
           <Row gutter={16}>
-            <Col span={6}>
+            <Col xs={12} md={6}>
               <Form.Item name="agentVisible" label="Visible in Agent Panel" valuePropName="checked">
                 <Switch checkedChildren="Visible" unCheckedChildren="Hidden" />
               </Form.Item>
             </Col>
-            <Col span={6}>
+            <Col xs={12} md={6}>
               <Form.Item name="websiteVisible" label="Visible in Website" valuePropName="checked">
                 <Switch checkedChildren="Visible" unCheckedChildren="Hidden" />
               </Form.Item>
             </Col>
-            <Col span={6}>
+            <Col xs={12} md={6}>
               <Form.Item
                 name="sendConsent"
                 label="Send Consent Message"
@@ -628,7 +683,7 @@ function LoanProducts() {
                 <Switch checkedChildren="On" unCheckedChildren="Off" />
               </Form.Item>
             </Col>
-            <Col span={6}>
+            <Col xs={12} md={6}>
               <Form.Item
                 name="referralVisible"
                 label="Show on Referral Form"
@@ -650,7 +705,9 @@ function LoanProducts() {
                   <QuillEditor
                     value={benefitsHtml}
                     onChange={setBenefitsHtml}
-                    style={{ height: 260, marginBottom: 42 }}
+                    style={{ height: 302 }}
+                    options={PRODUCT_EDITOR_OPTIONS}
+                    linkDialog
                   />
                 ),
               },
@@ -661,7 +718,9 @@ function LoanProducts() {
                   <QuillEditor
                     value={feesHtml}
                     onChange={setFeesHtml}
-                    style={{ height: 260, marginBottom: 42 }}
+                    style={{ height: 302 }}
+                    options={PRODUCT_EDITOR_OPTIONS}
+                    linkDialog
                   />
                 ),
               },

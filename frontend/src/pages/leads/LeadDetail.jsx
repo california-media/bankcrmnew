@@ -1,20 +1,34 @@
 import { useEffect, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import {
   Card, Col, Row, Typography, Tag, Space, Button, Skeleton,
-  Timeline, Divider, message, Modal, Form, InputNumber, Input, Select, Image, Tabs, Alert, Segmented, Upload,
+  Timeline, Divider, message, Modal, Form, InputNumber, Input, Select, Image, Tabs, Alert, Segmented, Upload, Grid,
 } from 'antd';
 import {
   ArrowLeftOutlined, CheckOutlined, CloseOutlined, DeleteOutlined, EditOutlined, FileOutlined, DollarOutlined, ThunderboltOutlined,
-  PaperClipOutlined, UploadOutlined, SendOutlined, SwapOutlined,
+  PaperClipOutlined, UploadOutlined, SendOutlined, SwapOutlined, RollbackOutlined,
 } from '@ant-design/icons';
 import api from '../../api/client';
+import consentOptions from '../../utils/consentOptions';
+import productImageUrl from '../../utils/productImage';
+import { useCardTypeLabels, cardTypeLabel } from '../../utils/cardTypes';
 import { feeTypeLabel, feeTypeColors } from '../../utils/cardFee';
-import { ACTION_LABELS, LOAN_MILESTONES, getLoanActions } from '../../utils/loanActions';
+import { ACTION_LABELS, LOAN_MILESTONES, getLoanActions, stepLabel } from '../../utils/loanActions';
+import { getCardActions } from '../../utils/cardActions';
+import { loanKindLabel } from '../../utils/productTypes';
 import { NATIONALITIES, CITIES, VISA_OPTIONS } from '../../utils/customerOptions';
-import { aed, aedSymbol } from '../../utils/dirham';
+import { aed, aedSymbol, aedText } from '../../utils/dirham';
+import { isSalaryBased, lowestTierSalary, tierForSalary, tierRangeText } from '../../utils/salaryTiers';
+import { overrideStatusTag } from '../../utils/clawback';
+import { canApplyCurrentAmounts, canRejectPaid, hasPaidPart, isOwnLead, keepNames, personName } from '../../utils/leadPartner';
+import { isClawedBack, clawbackNote, clawbackConfirmText, clawbackBlockedReason } from '../../utils/leadClawback';
+import { ClawbackBlockedNote } from '../../utils/clawedBackTag';
 import CompanyCombobox from '../../components/CompanyCombobox';
+import CompanyInfoIcon from '../../components/CompanyInfoIcon';
+import { PrivateFileLink, PrivateImage } from '../../components/PrivateFile';
+import FinalLoanAmount from './FinalLoanAmount';
+import SmallAgencyShare from './SmallAgencyShare';
 
 const TERMS = `TERMS AND CONDITIONS FOR LEAD SUBMISSION
 
@@ -53,6 +67,7 @@ const STATUSES = {
   activate_done:   { color: 'lime',     label: 'Activate Done' },
   employee_status: { color: 'orange',   label: 'Employee Status' },
   loan_status:     { color: 'blue',     label: 'Loan Status' },
+  reward_updated:  { color: 'geekblue', label: 'Amounts updated' },
 };
 
 const AGENCY_STATUSES = {
@@ -60,14 +75,19 @@ const AGENCY_STATUSES = {
   submitted: { color: 'blue', label: 'New Lead' },
 };
 
-const COMM_COLORS = { paid: 'green', payable: 'cyan', pending: 'gold', none: 'default' };
-const COMM_LABELS = { paid: 'Paid', payable: 'Payout Ready', pending: 'Pending', none: '—' };
+const COMM_COLORS = { paid: 'green', payable: 'cyan', pending: 'gold', none: 'default', clawed_back: 'red' };
+const COMM_LABELS = { paid: 'Paid', payable: 'Payout Ready', pending: 'Pending', none: '—', clawed_back: 'Clawed back' };
+// Agency "Payable to Admin" after a clawback (agencyPaymentStatus): refunded = paid,
+// then credited back to the bucket; cancelled = never paid, taken off the bill.
+const AGENCY_PAY_TAGS = { refunded: { color: 'blue', label: 'Refunded' }, cancelled: { color: 'default', label: 'Cancelled' } };
+
+const fmtDate = (d) => new Date(d).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' });
 
 const pct = (n) => `${Number(n || 0)}%`;
 
 const REJECTABLE_FROM      = ['submitted', 'under_review', 'assigned'];
 const LOAN_EDITABLE_FROM   = ['submitted', 'under_review', 'assigned', 'approved'];
-const CHANGE_PRODUCT_FROM  = ['submitted', 'under_review', 'assigned', 'rejected'];
+const CHANGE_PRODUCT_FROM  = ['submitted', 'under_review', 'assigned'];
 
 // Some LoanProduct.loanCategory values map to exactly one Loan Type (the
 // process-flow field getLoanActions() switches on) — set it automatically
@@ -90,9 +110,10 @@ const OTHER_LOAN_TYPE_OPTIONS = [
   { value: 'sme_buyout_loan',   label: 'SME Buyout Loan' },
   { value: 'pos_loan_non_bank', label: 'POS Loan / Non Bank' },
 ];
+const LOAN_TYPE_LABELS = Object.fromEntries(
+  [...OTHER_LOAN_TYPE_OPTIONS, ...Object.values(LOAN_TYPE_OPTIONS_BY_CATEGORY).flat()].map((o) => [o.value, o.label]),
+);
 
-const API_BASE = import.meta.env.VITE_API_URL?.replace(/\/api$/, '') || 'http://localhost:5000';
-const UPLOADS_BASE = import.meta.env.VITE_UPLOADS_BASE || `${API_BASE}/uploads`;
 
 const VISA_LABELS = { employment: 'Employment', residence: 'Residence', investor: 'Investor', golden: 'Golden', freelance: 'Freelance', tourist: 'Tourist', other: 'Other' };
 
@@ -115,7 +136,7 @@ const InfoItem = ({ label, value, sub }) => {
     <div style={{ minWidth: 0 }}>
       <div style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.6, marginBottom: 2 }}>{label}</div>
       <div style={{ fontSize: 13, color: '#334155', fontWeight: 500, wordBreak: 'break-word' }}>{value}</div>
-      {sub && <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 1 }}>{sub}</div>}
+      {sub && <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 1, wordBreak: 'break-word' }}>{sub}</div>}
     </div>
   );
 };
@@ -132,10 +153,14 @@ const ModalSummary = ({ items }) => (
 );
 
 export default function LeadDetail() {
+  const cardTypeLabels = useCardTypeLabels();
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const { user } = useSelector((s) => s.auth);
   const role = user.role;
+  const screens = Grid.useBreakpoint();
+  const isMobile = !screens.md;
 
   const [lead, setLead] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -234,6 +259,8 @@ export default function LeadDetail() {
 
   const [loanOpen, setLoanOpen]       = useState(false);
   const [statusModal, setStatusModal] = useState({ open: false, status: null, label: '' });
+  // Agency owner's Clawback (POST /leads/:id/clawback), same as the app's agency Lead Detail.
+  const [clawback, setClawback] = useState({ open: false, reason: '', saving: false });
   const [loanForm]                    = Form.useForm();
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [productForm]                 = Form.useForm();
@@ -289,6 +316,27 @@ export default function LeadDetail() {
     }
   };
 
+  // Answers of an action name the small agency by its id only.
+  const showLead = (data) => setLead((prev) => keepNames(prev, data));
+
+  const applyCurrentAmounts = () => {
+    Modal.confirm({
+      title: 'Apply current amounts?',
+      content: `This lead gets the amounts ${personName({ ...lead.smallAgency, isSmallAgency: true })} has in Rates today, instead of the ones saved when it was sent. The agent sees "Amounts updated" in the history.`,
+      okText: 'Apply current amounts',
+      onOk: async () => {
+        try {
+          await api.patch(`/leads/${id}/apply-agency-rate`);
+          message.success('Current amounts applied');
+          load();
+        } catch (err) {
+          message.error(err.response?.data?.message || 'Failed to apply the current amounts');
+          throw err;
+        }
+      },
+    });
+  };
+
   const undoApproval = () => {
     Modal.confirm({
       title: 'Undo approval?',
@@ -306,6 +354,50 @@ export default function LeadDetail() {
         }
       },
     });
+  };
+
+  const undoRejection = () => {
+    Modal.confirm({
+      title: 'Undo rejection?',
+      content: (
+        <>
+          The lead goes back to the stage it was in before it was rejected.
+          {role === 'admin' && lead.agencyOverrideStatus === 'clawed_back' && lead.agencyOverrideTakenBack > 0 && (
+            <div style={{ marginTop: 6 }}>The {aed(lead.agencyOverrideTakenBack)} taken back from {personName(lead.agencyOverrideAgency)} is given back.</div>
+          )}
+        </>
+      ),
+      okText: 'Undo rejection',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          await api.patch(`/leads/${id}/undo-rejection`);
+          message.success('Rejection undone');
+          load();
+        } catch (err) {
+          message.error(err.response?.data?.message || 'Failed to undo rejection');
+          throw err;
+        }
+      },
+    });
+  };
+
+  // Clawback: the server sends `lead.clawback` ({ allowed, until, refund, paidByAgency, owe, netted, fromWallet, reason }) to the
+  // agency owner only. When `allowed` is false, `reason` says why (shown in place of the button). Only the agency's own
+  // refund is shown, never the agent's amount.
+  const confirmClawback = async () => {
+    const reason = clawback.reason.trim();
+    if (!reason || clawback.saving) return;
+    setClawback((c) => ({ ...c, saving: true }));
+    try {
+      await api.post(`/leads/${id}/clawback`, { reason });
+      message.success('Lead clawed back');
+      setClawback({ open: false, reason: '', saving: false });
+      load();
+    } catch (err) {
+      message.error(err.response?.data?.message || 'Could not claw back this lead. Please try again.');
+      setClawback((c) => ({ ...c, saving: false }));
+    }
   };
 
   useEffect(() => { load(); }, [id]);
@@ -399,7 +491,7 @@ export default function LeadDetail() {
     setAssigningEmployee(type);
     try {
       const { data } = await api.patch(`/leads/${id}/assign-employee`, { employeeId: employeeId || null, type });
-      setLead(data);
+      showLead(data);
       message.success(employeeId ? `${type === 'cpv' ? 'CPV' : 'Sales'} employee assigned` : 'Assignment cleared');
     } catch (err) {
       message.error(err.response?.data?.message || 'Failed to assign');
@@ -413,7 +505,7 @@ export default function LeadDetail() {
     try {
       const { note } = actionForm.getFieldsValue();
       const { data } = await api.patch(`/leads/${id}/${actionModal.type}`, { note: note || undefined });
-      setLead(data);
+      showLead(data);
       message.success(`${ACTION_LABELS[actionModal.type] || 'Action'} marked done`);
       setActionModal({ open: false, type: null });
     } catch (err) {
@@ -427,7 +519,7 @@ export default function LeadDetail() {
     setEmpStatusSaving(true);
     try {
       const { data } = await api.patch(`/leads/${id}/employee-status`, { employeeStatusId: employeeStatusId || null });
-      setLead(data);
+      showLead(data);
       message.success('Status updated');
     } catch (err) {
       message.error(err.response?.data?.message || 'Failed to update status');
@@ -440,7 +532,7 @@ export default function LeadDetail() {
     setConsentStatusSaving(true);
     try {
       const { data } = await api.patch(`/leads/${id}/consent-status`, { consentStatusId: consentStatusId || null });
-      setLead(data);
+      showLead(data);
       message.success('Consent status updated');
     } catch (err) {
       message.error(err.response?.data?.message || 'Failed to update consent status');
@@ -453,7 +545,7 @@ export default function LeadDetail() {
     setLoanStatusSaving(true);
     try {
       const { data } = await api.patch(`/leads/${id}/loan-status`, { loanStatusId: loanStatusId || null });
-      setLead(data);
+      showLead(data);
       message.success('Loan status updated');
     } catch (err) {
       message.error(err.response?.data?.message || 'Failed to update loan status');
@@ -467,7 +559,7 @@ export default function LeadDetail() {
     setNoteSubmitting(true);
     try {
       const { data } = await api.post(`/leads/${id}/notes`, { text: noteText.trim() });
-      setLead(data);
+      showLead(data);
       setNoteText('');
     } catch (err) {
       message.error(err.response?.data?.message || 'Failed to add note');
@@ -480,7 +572,7 @@ export default function LeadDetail() {
     setDeletingNoteId(noteId);
     try {
       const { data } = await api.delete(`/leads/${id}/notes/${noteId}`);
-      setLead(data);
+      showLead(data);
     } catch (err) {
       message.error(err.response?.data?.message || 'Failed to delete note');
     } finally {
@@ -513,7 +605,11 @@ export default function LeadDetail() {
   const onCompleteCardSelect = (id) => {
     const card = cardProducts.find((c) => c._id === id) || null;
     setSelectedCard(card);
-    if (card?.commissionBrackets?.length) {
+    if (isSalaryBased(card?.commissionBrackets) && lead.customerSalary > 0) {
+      // Salary-based card: the client's saved salary picks the tier (null = below the lowest tier).
+      setSelectedBracket(tierForSalary(card.commissionBrackets, lead.customerSalary));
+      completeForm.resetFields(['salaryBracket']);
+    } else if (card?.commissionBrackets?.length) {
       const min = [...card.commissionBrackets].sort((a, b) => a.minimumSalary - b.minimumSalary)[0];
       setSelectedBracket(min);
       completeForm.setFieldValue('salaryBracket', min.minimumSalary);
@@ -531,6 +627,10 @@ export default function LeadDetail() {
   const submitCompleteReferral = async () => {
     try {
       const values = await completeForm.validateFields();
+      if (completeProdType === 'credit_card' && isSalaryBased(selectedCard?.commissionBrackets) && lead.customerSalary > 0 && !selectedBracket) {
+        message.error(`Client salary is below this card's minimum of ${aedText(lowestTierSalary(selectedCard.commissionBrackets))}`);
+        return;
+      }
       setPendingCompleteValues(values);
       setTermsOpen(true);
     } catch { /* validation errors shown inline */ }
@@ -551,7 +651,7 @@ export default function LeadDetail() {
         if (values.loanType) payload.loanType = values.loanType;
       }
       const { data } = await api.patch(`/leads/${id}/complete-referral`, payload);
-      setLead(data);
+      showLead(data);
       message.success('Lead completed and sent to agency');
       setCompleteOpen(false);
     } catch (err) {
@@ -564,7 +664,8 @@ export default function LeadDetail() {
   // A super agent viewing a sub-agent's lead gets a redacted copy (no contact info, no sub-agent commission)
   const isSubLead = lead?.myCommission !== undefined;
   const isCoordinator = role === 'employee' && user.employeeType === 'coordinator';
-  const backPath = role === 'admin' ? '/admin/leads' : (role === 'agency' || isCoordinator) ? '/agency/leads' : role === 'employee' ? '/employee/leads' : '/agent/leads';
+  // Back returns to the exact list URL (incl. ?tab=) the lead was opened from.
+  const backPath = location.state?.from || (role === 'admin' ? '/admin/leads' : (role === 'agency' || isCoordinator) ? '/agency/leads' : role === 'employee' ? '/employee/leads' : '/agent/leads');
 
   if (loading) {
     return (
@@ -589,10 +690,21 @@ export default function LeadDetail() {
 
   if (!lead) return null;
 
+  // Clawed back: the backend refuses every change ("This lead was clawed back"),
+  // so the action buttons are hidden for every role. Viewing stays as it is.
+  const locked = isClawedBack(lead);
+  const clawedNote = clawbackNote(lead, fmtDate);
+  // Agency owner: why the Clawback button isn't shown (e.g. waiting for admin to confirm its payment).
+  const clawbackBlocked = clawbackBlockedReason(lead);
+  const lockedNote = locked && (
+    <Typography.Text type="secondary" style={{ fontSize: 12 }}>This lead was clawed back. Its stage and product can&apos;t be changed.</Typography.Text>
+  );
+
   const statusMap = role === 'agency' ? AGENCY_STATUSES : STATUSES;
   const statusMeta = statusMap[lead.status] || { color: 'default', label: lead.status };
   const isLoan = lead.productType === 'loan';
-  const product = isLoan ? lead.loanProduct : lead.cardProduct;
+  const product = { credit_card: lead.cardProduct, loan: lead.loanProduct, account: lead.accountProduct }[lead.productType];
+  const productImgSrc = productImageUrl(lead.productType, product);
   // Benefits & Fees modal tabs (empty ones hidden). Card leads follow the admin
   // Product Content tab order; loan/account leads keep the original two tabs.
   const productInfoTabs = (lead.productType === 'credit_card'
@@ -609,7 +721,7 @@ export default function LeadDetail() {
   ).filter((t) => t.html);
 
   const canChangeProduct = (() => {
-    if (!CHANGE_PRODUCT_FROM.includes(lead.status)) return false;
+    if (!CHANGE_PRODUCT_FROM.includes(lead.status) || hasPaidPart(lead)) return false;
     if (role === 'admin') return [null, 'coordinator', 'leads'].includes(user.adminScope);
     if (role === 'agency') return true;
     if (role === 'employee' && user.employeeType === 'coordinator') return true;
@@ -638,9 +750,12 @@ export default function LeadDetail() {
   // gates milestone buttons/pills for both product types; isLoan itself is
   // left alone for the loan-only display fields below (loanProduct, loanAmount, etc).
   const hasMilestones = isLoan || lead.productType === 'account';
+  const cardActions = getCardActions(lead);
   const loanActions = hasMilestones ? getLoanActions(lead) : { buttons: [], canDisburse: false };
   const loanMilestones = LOAN_MILESTONES[lead.accountType || lead.loanType] || [];
   const loanDoneTypes = loanMilestones.filter((m) => lead[m.field]).map((m) => m.type);
+
+  const completeSalaryBased = isSalaryBased(selectedCard?.commissionBrackets) && lead.customerSalary > 0;
 
   // Find the bracket that matches the customer's salary (mirrors backend findBracket logic)
   const matchedCardBracket = (() => {
@@ -651,6 +766,11 @@ export default function LeadDetail() {
     const eligible = sorted.filter(b => b.minimumSalary <= lead.customerSalary);
     return eligible.length ? eligible[eligible.length - 1] : sorted[0];
   })();
+
+  // A loan or account without a minimum of its own starts at its lowest salary level.
+  const minSalary = lead.productType === 'credit_card'
+    ? matchedCardBracket?.minimumSalary
+    : product?.minSalary || lowestTierSalary(product?.commissionBrackets || []);
 
   // Super Admin (no adminScope), Agency Coordinator, and the CPV/Sales
   // employee assigned to this lead — the backend enforces the same rule.
@@ -686,24 +806,38 @@ export default function LeadDetail() {
         </Typography.Text>
       </div>
 
-      {role === 'agent' && lead.isReferral && !lead.productType && (
-        <Alert
-          type="warning"
-          showIcon
-          style={{ marginBottom: 12, borderRadius: 10 }}
-          message="Referral Lead — Action Required"
-          description="This lead was submitted by a customer via your referral link. Select a product to complete the lead and send it to the agency."
-          action={
-            <Button size="small" type="primary" icon={<ThunderboltOutlined />} onClick={openCompleteModal} style={{ background: '#d97706', borderColor: '#d97706' }}>
-              Complete Lead
-            </Button>
-          }
-        />
+      {/* Clawed back: date and reason, for every role (same wording as the app) */}
+      {clawedNote && (
+        <Alert type="error" showIcon icon={<RollbackOutlined />} style={{ marginBottom: 12, borderRadius: 10 }} title={clawedNote} />
       )}
+
+      {role === 'agent' && lead.isReferral && !lead.productType && (() => {
+        const completeLeadBtn = (
+          <Button size="small" type="primary" icon={<ThunderboltOutlined />} onClick={openCompleteModal} style={{ background: '#d97706', borderColor: '#d97706' }}>
+            Complete Lead
+          </Button>
+        );
+        // On phones the button goes under the text so the description isn't squeezed into a narrow column.
+        return (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 12, borderRadius: 10 }}
+            message="Referral Lead — Action Required"
+            description={
+              <>
+                This lead was submitted by a customer via your referral link. Select a product to complete the lead and send it to the agency.
+                {isMobile && <div style={{ marginTop: 10 }}>{completeLeadBtn}</div>}
+              </>
+            }
+            action={isMobile ? undefined : completeLeadBtn}
+          />
+        );
+      })()}
 
       <Row gutter={[12, 12]}>
         {/* LEFT COLUMN */}
-        <Col xs={24} lg={16}>
+        <Col xs={24} md={14} lg={16}>
 
           {/* Customer */}
           <Card size="small" style={cardStyle} styles={{ body: cardBodyStyle }}>
@@ -755,7 +889,12 @@ export default function LeadDetail() {
               {lead.nationality && <InfoItem label="Nationality" value={lead.nationality} />}
               {lead.city && <InfoItem label="City" value={lead.city} />}
               {lead.visaType && <InfoItem label="Visa Type" value={VISA_LABELS[lead.visaType] || lead.visaType} />}
-              {lead.companyName && <InfoItem label="Company" value={lead.companyName} />}
+              {lead.companyName && (
+                <InfoItem
+                  label="Company"
+                  value={<>{lead.companyName}{['admin', 'agency', 'employee'].includes(role) && <CompanyInfoIcon key={lead.companyName} name={lead.companyName} />}</>}
+                />
+              )}
               {lead.jobTitle && <InfoItem label="Job Title" value={lead.jobTitle} />}
               {lead.yearsOfExperience != null && lead.yearsOfExperience >= 0 && (
                 <InfoItem label="Experience" value={`${lead.yearsOfExperience} yr${lead.yearsOfExperience !== 1 ? 's' : ''}`} />
@@ -773,6 +912,9 @@ export default function LeadDetail() {
                 )}
                 {role === 'admin' && lead.agency && (
                   <InfoItem label="Agency" value={lead.agency?.name || lead.agency?.email || '—'} sub={lead.agency?.name && lead.agency?.email ? lead.agency.email : undefined} />
+                )}
+                {role === 'admin' && lead.smallAgency && (
+                  <InfoItem label="Small Agency" value={personName({ ...lead.smallAgency, isSmallAgency: true })} sub={isOwnLead(lead) ? 'Its own lead' : undefined} />
                 )}
                 {lead.assignedCpvEmployee && (
                   <InfoItem label="CPV Employee" value={lead.assignedCpvEmployee.name || lead.assignedCpvEmployee.email} sub={lead.assignedCpvEmployee.name && lead.assignedCpvEmployee.email ? lead.assignedCpvEmployee.email : undefined} />
@@ -793,7 +935,7 @@ export default function LeadDetail() {
                     <InfoItem label="Reference No." value={<span style={{ fontFamily: 'monospace', fontWeight: 700 }}>{lead.disbursementReceipt}</span>} />
                   )}
                   {lead.disbursementReceiptFile && (
-                    <InfoItem label="File" value={<a href={`${UPLOADS_BASE}/receipts/${lead.disbursementReceiptFile}`} target="_blank" rel="noreferrer"><FileOutlined /> View / Download</a>} />
+                    <InfoItem label="File" value={<PrivateFileLink folder="receipts" name={lead.disbursementReceiptFile}><FileOutlined /> View / Download</PrivateFileLink>} />
                   )}
                   {lead.disbursementReceiptAt && (
                     <InfoItem label="Submitted" value={new Date(lead.disbursementReceiptAt).toLocaleString()} />
@@ -812,7 +954,7 @@ export default function LeadDetail() {
                 <Timeline
                   style={{ marginTop: 8 }}
                   items={[...lead.statusHistory].reverse().map((h) => {
-                    const meta = statusMap[h.status] || { color: 'default', label: h.status };
+                    const meta = statusMap[h.status] || { color: 'default', label: stepLabel(h.status) };
                     return {
                       color: meta.color === 'default' ? 'gray' : meta.color,
                       children: (
@@ -883,44 +1025,45 @@ export default function LeadDetail() {
             </Card>
           )}
 
-          {/* Remarks — admin, agency, sales employee only */}
-          {(role === 'admin' || role === 'agency' || (role === 'employee' && user.employeeType === 'sales')) && (
-            <Card size="small" title={sectionLabel('Remarks')} style={cardStyle} styles={{ body: cardBodyStyle }}>
-              {editingRemarks ? (
-                <div>
-                  <Input.TextArea
-                    rows={3}
-                    value={remarksValue}
-                    onChange={(e) => setRemarksValue(e.target.value)}
-                    style={{ marginBottom: 6, fontSize: 12 }}
-                    autoFocus
-                  />
-                  <Space size={6}>
-                    <Button size="small" type="primary" loading={remarksSaving} onClick={saveRemarks} icon={<CheckOutlined />}>Save</Button>
-                    <Button size="small" onClick={() => setEditingRemarks(false)} icon={<CloseOutlined />}>Cancel</Button>
-                  </Space>
-                </div>
-              ) : (
-                <div>
-                  {lead.remarks ? (
-                    <div style={{ fontSize: 12, color: '#333', whiteSpace: 'pre-wrap', lineHeight: 1.6, marginBottom: 6 }}>{lead.remarks}</div>
-                  ) : (
-                    <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>No remarks yet.</Typography.Text>
-                  )}
+          {/* Remarks — everyone on the lead can read them (bulk import fills them in);
+              only admin, agency and sales employee can edit */}
+          <Card size="small" title={sectionLabel('Remarks')} style={cardStyle} styles={{ body: cardBodyStyle }}>
+            {editingRemarks ? (
+              <div>
+                <Input.TextArea
+                  rows={3}
+                  value={remarksValue}
+                  onChange={(e) => setRemarksValue(e.target.value)}
+                  style={{ marginBottom: 6, fontSize: 12 }}
+                  autoFocus
+                />
+                <Space size={6}>
+                  <Button size="small" type="primary" loading={remarksSaving} onClick={saveRemarks} icon={<CheckOutlined />}>Save</Button>
+                  <Button size="small" onClick={() => setEditingRemarks(false)} icon={<CloseOutlined />}>Cancel</Button>
+                </Space>
+              </div>
+            ) : (
+              <div>
+                {lead.remarks ? (
+                  <div style={{ fontSize: 12, color: '#333', whiteSpace: 'pre-wrap', lineHeight: 1.6, marginBottom: 6, wordBreak: 'break-word' }}>{lead.remarks}</div>
+                ) : (
+                  <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>No remarks yet.</Typography.Text>
+                )}
+                {(role === 'admin' || role === 'agency' || (role === 'employee' && user.employeeType === 'sales')) && (
                   <Button size="small" type="text" icon={<EditOutlined />} style={{ color: '#7c3aed', padding: '0 4px' }} onClick={() => { setRemarksValue(lead.remarks || ''); setEditingRemarks(true); }}>
                     {lead.remarks ? 'Edit' : 'Add Remarks'}
                   </Button>
-                </div>
-              )}
-            </Card>
-          )}
+                )}
+              </div>
+            )}
+          </Card>
 
           {/* Notes */}
           <Card size="small" title={sectionLabel('Notes')} style={cardStyle} styles={{ body: cardBodyStyle }}>
             {lead.notes && (
               <div style={{ padding: '8px 12px', borderRadius: 8, background: '#fffbeb', border: '1px solid #fde68a', marginBottom: 10 }}>
                 <div style={{ fontSize: 10, fontWeight: 700, color: '#92400e', textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 2 }}>Submission Note</div>
-                <div style={{ fontSize: 12, color: '#333', whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>{lead.notes}</div>
+                <div style={{ fontSize: 12, color: '#333', whiteSpace: 'pre-wrap', lineHeight: 1.6, wordBreak: 'break-word' }}>{lead.notes}</div>
               </div>
             )}
             {(lead.leadNotes ?? []).length > 0 ? (
@@ -930,13 +1073,13 @@ export default function LeadDetail() {
                   const employeeAnonymised = n.authorRole === 'employee' && role === 'agent';
                   const authorDisplay = hiddenFromViewer ? 'Staff' : employeeAnonymised ? (n.author?.employeeId || 'Staff') : (n.author?.name || n.author?.email || 'Unknown');
                   return (
-                    <div key={n._id} style={{ padding: '10px 12px', borderRadius: 8, background: '#f8fafc', border: '1px solid #f1f5f9', marginBottom: 6, position: 'relative' }}>
+                    <div key={n._id} style={{ padding: '10px 12px', paddingRight: role === 'admin' ? 36 : 12, borderRadius: 8, background: '#f8fafc', border: '1px solid #f1f5f9', marginBottom: 6, position: 'relative' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3, flexWrap: 'wrap' }}>
                         <span style={{ fontWeight: 700, fontSize: 12 }}>{authorDisplay}</span>
                         {!hiddenFromViewer && <Tag style={{ fontSize: 10, lineHeight: '16px', padding: '0 5px', margin: 0 }}>{n.authorRole}</Tag>}
                         <span style={{ fontSize: 11, color: '#94a3b8' }}>{new Date(n.createdAt).toLocaleString()}</span>
                       </div>
-                      <div style={{ fontSize: 12, color: '#333', whiteSpace: 'pre-wrap' }}>{n.text}</div>
+                      <div style={{ fontSize: 12, color: '#333', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{n.text}</div>
                       {role === 'admin' && (
                         <Button type="text" danger size="small" icon={<DeleteOutlined />} loading={deletingNoteId === n._id} style={{ position: 'absolute', top: 6, right: 6 }} onClick={() => deleteNote(n._id)} />
                       )}
@@ -961,10 +1104,11 @@ export default function LeadDetail() {
               <Timeline
                 style={{ marginTop: 8 }}
                 items={[...lead.payoutHistory].reverse().map((p) => ({
-                  color: 'green',
+                  color: locked ? 'gray' : 'green',
                   children: (
                     <div>
                       <strong style={{ fontSize: 13 }}>{aed(p.amount)}</strong>
+                      {locked && <span style={{ fontSize: 11, color: '#dc2626', marginLeft: 6 }}>Clawed back later</span>}
                       <div style={{ fontSize: 11, color: '#888' }}>
                         {new Date(p.sentAt).toLocaleString()}
                         {p.month && ` · ${p.month}`}
@@ -983,24 +1127,22 @@ export default function LeadDetail() {
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginBottom: 10 }}>
                 {lead.documents.map((d, i) => {
                   const isImage = /\.(jpe?g|png)$/i.test(d.filename || '');
-                  const url = `${UPLOADS_BASE}/lead-documents/${d.filename}`;
                   return (
-                    <a
+                    <PrivateFileLink
                       key={d.filename + i}
-                      href={url}
-                      target="_blank"
-                      rel="noreferrer"
+                      folder="lead-documents"
+                      name={d.filename}
                       style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, width: 84, fontSize: 11, color: '#2563eb', textAlign: 'center' }}
                     >
                       {isImage ? (
-                        <img src={url} alt={d.originalName || d.filename} style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 8, border: '1px solid #e2e8f0' }} />
+                        <PrivateImage folder="lead-documents" name={d.filename} alt={d.originalName || d.filename} style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 8, border: '1px solid #e2e8f0' }} />
                       ) : (
                         <span style={{ width: 64, height: 64, borderRadius: 8, border: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#f8fafc', fontSize: 22, color: '#94a3b8' }}>
                           <PaperClipOutlined />
                         </span>
                       )}
                       <span style={{ wordBreak: 'break-word' }}>{d.label || d.originalName || d.filename}</span>
-                    </a>
+                    </PrivateFileLink>
                   );
                 })}
               </div>
@@ -1044,7 +1186,7 @@ export default function LeadDetail() {
         </Col>
 
         {/* RIGHT COLUMN */}
-        <Col xs={24} lg={8}>
+        <Col xs={24} md={10} lg={8}>
 
           {/* Benefits & Fees Modal */}
           <Modal
@@ -1071,15 +1213,15 @@ export default function LeadDetail() {
           {role === 'agency' && (
             <Card size="small" title={sectionLabel('Actions')} style={cardStyle} styles={{ body: cardBodyStyle }}>
               {(lead.assignedCpvEmployee || lead.assignedSalesEmployee) && (
-                <div style={{ display: 'flex', gap: 16, marginBottom: 10, padding: '8px 10px', background: '#f0f7ff', borderRadius: 8 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 16px', marginBottom: 10, padding: '8px 10px', background: '#f0f7ff', borderRadius: 8, wordBreak: 'break-word' }}>
                   {lead.assignedCpvEmployee && (
-                    <div>
+                    <div style={{ minWidth: 0 }}>
                       <div style={{ fontSize: 10, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.5 }}>CPV</div>
                       <div style={{ fontWeight: 600, fontSize: 12 }}>{lead.assignedCpvEmployee.name || lead.assignedCpvEmployee.email}</div>
                     </div>
                   )}
                   {lead.assignedSalesEmployee && (
-                    <div>
+                    <div style={{ minWidth: 0 }}>
                       <div style={{ fontSize: 10, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.5 }}>Sales</div>
                       <div style={{ fontWeight: 600, fontSize: 12 }}>{lead.assignedSalesEmployee.name || lead.assignedSalesEmployee.email}</div>
                     </div>
@@ -1099,44 +1241,56 @@ export default function LeadDetail() {
                 </Space>
               )}
               <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                {['submitted', 'under_review', 'assigned'].includes(lead.status) && (
-                  <Button block size="small" type="primary" icon={<CheckOutlined />} onClick={() => openStatusModal('approved', 'Approved')}>Approve</Button>
-                )}
-                {!hasMilestones && lead.status === 'approved' && lead.bank?.hasCpv !== false && !lead.cpvDone && (
-                  <Button block size="small" onClick={() => { actionForm.resetFields(); setActionModal({ open: true, type: 'cpv' }); }}>CPV</Button>
-                )}
-                {!hasMilestones && lead.status === 'approved' && lead.bank?.hasActivation !== false && !lead.activateDone && (
-                  <Button block size="small" onClick={() => { actionForm.resetFields(); setActionModal({ open: true, type: 'activate' }); }}>Activated</Button>
-                )}
-                {!hasMilestones && lead.status === 'approved' && lead.bank?.hasSpend && !lead.spendDone && (
-                  <Button block size="small" onClick={() => { actionForm.resetFields(); setActionModal({ open: true, type: 'spend' }); }}>Spend</Button>
-                )}
-                {!hasMilestones && lead.status === 'approved' && (lead.bank?.hasCpv === false || lead.cpvDone) && (lead.bank?.hasActivation === false || lead.activateDone) && (
-                  <Button block size="small" onClick={() => openStatusModal('disbursed', 'Disbursed')}>Mark Disbursed</Button>
-                )}
-                {hasMilestones && loanActions.buttons.map((b) => (
-                  <Button key={b.type} block size="small" onClick={() => { actionForm.resetFields(); setActionModal({ open: true, type: b.type }); }}>{b.label}</Button>
-                ))}
-                {hasMilestones && loanActions.canDisburse && (
-                  <Button block size="small" onClick={() => openStatusModal('disbursed', 'Disbursed')}>Mark Disbursed</Button>
-                )}
-                {isLoan && LOAN_EDITABLE_FROM.includes(lead.status) && (
-                  <Button block size="small" icon={<EditOutlined />} onClick={() => { loanForm.setFieldsValue({ loanAmount: lead.loanAmount }); setLoanOpen(true); }}>Edit Loan Amount</Button>
-                )}
-                {canChangeProduct && (
-                  <Button block size="small" icon={<SwapOutlined />} onClick={openProductModal}>Change Product</Button>
-                )}
-                {REJECTABLE_FROM.includes(lead.status) && (
-                  <Button block size="small" danger icon={<CloseOutlined />} onClick={() => openStatusModal('rejected', 'Rejected')}>Reject</Button>
-                )}
-                {lead.status === 'approved' && ['agency', 'admin'].includes(role) && lead.commissionStatus !== 'paid' && (
-                  <Button block size="small" onClick={undoApproval}>Undo Approval</Button>
+                {/* Clawed back: the date and reason are in the banner at the top; no action buttons. */}
+                {locked ? lockedNote : (
+                  <>
+                    {['submitted', 'under_review', 'assigned'].includes(lead.status) && (
+                      <Button block size="small" type="primary" icon={<CheckOutlined />} onClick={() => openStatusModal('approved', 'Approved')}>Approve</Button>
+                    )}
+                    {!hasMilestones && cardActions.cpv && (
+                      <Button block size="small" onClick={() => { actionForm.resetFields(); setActionModal({ open: true, type: 'cpv' }); }}>CPV</Button>
+                    )}
+                    {!hasMilestones && cardActions.activate && (
+                      <Button block size="small" onClick={() => { actionForm.resetFields(); setActionModal({ open: true, type: 'activate' }); }}>Activated</Button>
+                    )}
+                    {!hasMilestones && cardActions.spend && (
+                      <Button block size="small" onClick={() => { actionForm.resetFields(); setActionModal({ open: true, type: 'spend' }); }}>Spend</Button>
+                    )}
+                    {!hasMilestones && cardActions.canDisburse && (
+                      <Button block size="small" onClick={() => openStatusModal('disbursed', 'Disbursed')}>Mark Disbursed</Button>
+                    )}
+                    {hasMilestones && loanActions.buttons.map((b) => (
+                      <Button key={b.type} block size="small" onClick={() => { actionForm.resetFields(); setActionModal({ open: true, type: b.type }); }}>{b.label}</Button>
+                    ))}
+                    {hasMilestones && loanActions.canDisburse && (
+                      <Button block size="small" onClick={() => openStatusModal('disbursed', 'Disbursed')}>Mark Disbursed</Button>
+                    )}
+                    {isLoan && LOAN_EDITABLE_FROM.includes(lead.status) && (
+                      <Button block size="small" icon={<EditOutlined />} onClick={() => { loanForm.setFieldsValue({ loanAmount: lead.loanAmount }); setLoanOpen(true); }}>Edit Loan Amount</Button>
+                    )}
+                    {canChangeProduct && (
+                      <Button block size="small" icon={<SwapOutlined />} onClick={openProductModal}>Change Product</Button>
+                    )}
+                    {REJECTABLE_FROM.includes(lead.status) && (
+                      <Button block size="small" danger icon={<CloseOutlined />} onClick={() => openStatusModal('rejected', 'Rejected')}>Reject</Button>
+                    )}
+                    {lead.status === 'approved' && ['agency', 'admin'].includes(role) && !hasPaidPart(lead) && (
+                      <Button block size="small" onClick={undoApproval}>Undo Approval</Button>
+                    )}
+                    {lead.status === 'rejected' && ['agency', 'admin'].includes(role) && (
+                      <Button block size="small" onClick={undoRejection}>Undo Rejection</Button>
+                    )}
+                    {lead.clawback?.allowed && (
+                      <Button block size="small" danger icon={<RollbackOutlined />} onClick={() => setClawback({ open: true, reason: '', saving: false })}>Clawback</Button>
+                    )}
+                    {clawbackBlocked && <ClawbackBlockedNote reason={clawbackBlocked} style={{ fontSize: 12 }} />}
+                  </>
                 )}
                 {!['disbursed', 'rejected'].includes(lead.status) && (
                   <div style={{ marginTop: 4 }}>
                     <div style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 }}>Assign Employees</div>
-                    <Select allowClear placeholder="CPV employee" loading={assigningEmployee === 'cpv'} value={lead.assignedCpvEmployee?._id || undefined} onChange={(val) => assignEmployee(val || null, 'cpv')} size="small" style={{ width: '100%', marginBottom: 4 }} options={employees.filter((e) => e.isActive && e.employeeType === 'cpv').map((e) => ({ value: e._id, label: e.name || e.email }))} />
-                    <Select allowClear placeholder="Sales employee" loading={assigningEmployee === 'sales'} value={lead.assignedSalesEmployee?._id || undefined} onChange={(val) => assignEmployee(val || null, 'sales')} size="small" style={{ width: '100%' }} options={employees.filter((e) => e.isActive && e.employeeType === 'sales').map((e) => ({ value: e._id, label: e.name || e.email }))} />
+                    <Select showSearch optionFilterProp="label" allowClear placeholder="CPV employee" loading={assigningEmployee === 'cpv'} value={lead.assignedCpvEmployee?._id || undefined} onChange={(val) => assignEmployee(val || null, 'cpv')} size="small" style={{ width: '100%', marginBottom: 4 }} options={employees.filter((e) => e.isActive && e.employeeType === 'cpv').map((e) => ({ value: e._id, label: e.name || e.email }))} />
+                    <Select showSearch optionFilterProp="label" allowClear placeholder="Sales employee" loading={assigningEmployee === 'sales'} value={lead.assignedSalesEmployee?._id || undefined} onChange={(val) => assignEmployee(val || null, 'sales')} size="small" style={{ width: '100%' }} options={employees.filter((e) => e.isActive && e.employeeType === 'sales').map((e) => ({ value: e._id, label: e.name || e.email }))} />
                   </div>
                 )}
               </Space>
@@ -1152,26 +1306,36 @@ export default function LeadDetail() {
                 </Space>
               )}
               <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                {['submitted', 'under_review', 'assigned'].includes(lead.status) && (
-                  <Button block size="small" type="primary" icon={<CheckOutlined />} onClick={() => openStatusModal('approved', 'Approved')}>Approve</Button>
-                )}
-                {hasMilestones && loanActions.buttons.map((b) => (
-                  <Button key={b.type} block size="small" onClick={() => { actionForm.resetFields(); setActionModal({ open: true, type: b.type }); }}>{b.label}</Button>
-                ))}
-                {isLoan && LOAN_EDITABLE_FROM.includes(lead.status) && (
-                  <Button block size="small" icon={<EditOutlined />} onClick={() => { loanForm.setFieldsValue({ loanAmount: lead.loanAmount }); setLoanOpen(true); }}>Edit Loan Amount</Button>
-                )}
-                {canChangeProduct && (
-                  <Button block size="small" icon={<SwapOutlined />} onClick={openProductModal}>Change Product</Button>
-                )}
-                {lead.status === 'approved' && (
-                  <Button block size="small" onClick={() => openStatusModal('disbursed', 'Disbursed')}>Mark Disbursed</Button>
-                )}
-                {REJECTABLE_FROM.includes(lead.status) && (
-                  <Button block size="small" danger icon={<CloseOutlined />} onClick={() => openStatusModal('rejected', 'Rejected')}>Reject</Button>
-                )}
-                {lead.status === 'approved' && ['agency', 'admin'].includes(role) && lead.commissionStatus !== 'paid' && (
-                  <Button block size="small" onClick={undoApproval}>Undo Approval</Button>
+                {locked ? lockedNote : (
+                  <>
+                    {['submitted', 'under_review', 'assigned'].includes(lead.status) && (
+                      <Button block size="small" type="primary" icon={<CheckOutlined />} onClick={() => openStatusModal('approved', 'Approved')}>Approve</Button>
+                    )}
+                    {hasMilestones && loanActions.buttons.map((b) => (
+                      <Button key={b.type} block size="small" onClick={() => { actionForm.resetFields(); setActionModal({ open: true, type: b.type }); }}>{b.label}</Button>
+                    ))}
+                    {isLoan && LOAN_EDITABLE_FROM.includes(lead.status) && (
+                      <Button block size="small" icon={<EditOutlined />} onClick={() => { loanForm.setFieldsValue({ loanAmount: lead.loanAmount }); setLoanOpen(true); }}>Edit Loan Amount</Button>
+                    )}
+                    {canChangeProduct && (
+                      <Button block size="small" icon={<SwapOutlined />} onClick={openProductModal}>Change Product</Button>
+                    )}
+                    {lead.status === 'approved' && (
+                      <Button block size="small" onClick={() => openStatusModal('disbursed', 'Disbursed')}>Mark Disbursed</Button>
+                    )}
+                    {canApplyCurrentAmounts(lead, user) && (
+                      <Button block size="small" icon={<DollarOutlined />} onClick={applyCurrentAmounts}>Apply Current Amounts</Button>
+                    )}
+                    {(REJECTABLE_FROM.includes(lead.status) || canRejectPaid(lead)) && (
+                      <Button block size="small" danger icon={<CloseOutlined />} onClick={() => openStatusModal('rejected', 'Rejected')}>Reject</Button>
+                    )}
+                    {lead.status === 'approved' && ['agency', 'admin'].includes(role) && !hasPaidPart(lead) && (
+                      <Button block size="small" onClick={undoApproval}>Undo Approval</Button>
+                    )}
+                    {lead.status === 'rejected' && ['agency', 'admin'].includes(role) && (
+                      <Button block size="small" onClick={undoRejection}>Undo Rejection</Button>
+                    )}
+                  </>
                 )}
               </Space>
             </Card>
@@ -1188,10 +1352,11 @@ export default function LeadDetail() {
             return (
               <Card size="small" title={sectionLabel('Actions')} style={cardStyle} styles={{ body: cardBodyStyle }}>
                 <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                  {!hasMilestones && (lead.cpvDone || lead.activateDone) && (
+                  {!hasMilestones && (lead.cpvDone || lead.activateDone || lead.spendDone) && (
                     <Space style={{ flexWrap: 'wrap' }}>
                       {lead.cpvDone && <Tag color="green" style={{ margin: 0 }}>CPV ✓</Tag>}
                       {lead.activateDone && <Tag color="green" style={{ margin: 0 }}>Activated ✓</Tag>}
+                      {lead.spendDone && <Tag color="green" style={{ margin: 0 }}>Spend ✓</Tag>}
                     </Space>
                   )}
                   {hasMilestones && loanDoneTypes.length > 0 && (
@@ -1199,45 +1364,52 @@ export default function LeadDetail() {
                       {loanDoneTypes.map((t) => <Tag key={t} color="green" style={{ margin: 0 }}>{ACTION_LABELS[t]} ✓</Tag>)}
                     </Space>
                   )}
-                  {et === 'cpv' && !hasMilestones && lead.status === 'approved' && !lead.cpvDone && (
-                    <Button block size="small" onClick={() => { actionForm.resetFields(); setActionModal({ open: true, type: 'cpv' }); }}>Mark CPV Done</Button>
-                  )}
-                  {hasFullAccess && ['submitted', 'under_review', 'assigned'].includes(lead.status) && (
-                    <Button block size="small" type="primary" icon={<CheckOutlined />} onClick={() => openStatusModal('approved', 'Approved')}>Approve</Button>
-                  )}
-                  {hasFullAccess && !hasMilestones && lead.status === 'approved' && !lead.activateDone && (
-                    <Button block size="small" onClick={() => { actionForm.resetFields(); setActionModal({ open: true, type: 'activate' }); }}>Mark Activated</Button>
-                  )}
-                  {hasFullAccess && !hasMilestones && lead.status === 'approved' && lead.cpvDone && lead.activateDone && (
-                    <Button block size="small" style={{ background: '#7c3aed', color: '#fff', borderColor: '#7c3aed' }} icon={<DollarOutlined />} onClick={() => openStatusModal('disbursed', 'Disbursed')}>Mark Disbursed</Button>
-                  )}
-                  {hasFullAccess && hasMilestones && loanActions.buttons.map((b) => (
-                    <Button key={b.type} block size="small" onClick={() => { actionForm.resetFields(); setActionModal({ open: true, type: b.type }); }}>{b.label}</Button>
-                  ))}
-                  {hasFullAccess && hasMilestones && loanActions.canDisburse && (
-                    <Button block size="small" style={{ background: '#7c3aed', color: '#fff', borderColor: '#7c3aed' }} icon={<DollarOutlined />} onClick={() => openStatusModal('disbursed', 'Disbursed')}>Mark Disbursed</Button>
-                  )}
-                  {hasFullAccess && isLoan && LOAN_EDITABLE_FROM.includes(lead.status) && (
-                    <Button block size="small" icon={<EditOutlined />} onClick={() => { loanForm.setFieldsValue({ loanAmount: lead.loanAmount }); setLoanOpen(true); }}>Edit Loan Amount</Button>
-                  )}
-                  {canChangeProduct && (
-                    <Button block size="small" icon={<SwapOutlined />} onClick={openProductModal}>Change Product</Button>
-                  )}
-                  {hasFullAccess && REJECTABLE_FROM.includes(lead.status) && (
-                    <Button block size="small" danger icon={<CloseOutlined />} onClick={() => openStatusModal('rejected', 'Rejected')}>Reject</Button>
+                  {locked ? lockedNote : (
+                    <>
+                      {et === 'cpv' && !hasMilestones && cardActions.cpv && (
+                        <Button block size="small" onClick={() => { actionForm.resetFields(); setActionModal({ open: true, type: 'cpv' }); }}>Mark CPV Done</Button>
+                      )}
+                      {hasFullAccess && ['submitted', 'under_review', 'assigned'].includes(lead.status) && (
+                        <Button block size="small" type="primary" icon={<CheckOutlined />} onClick={() => openStatusModal('approved', 'Approved')}>Approve</Button>
+                      )}
+                      {hasFullAccess && !hasMilestones && cardActions.activate && (
+                        <Button block size="small" onClick={() => { actionForm.resetFields(); setActionModal({ open: true, type: 'activate' }); }}>Mark Activated</Button>
+                      )}
+                      {hasFullAccess && !hasMilestones && cardActions.spend && (
+                        <Button block size="small" onClick={() => { actionForm.resetFields(); setActionModal({ open: true, type: 'spend' }); }}>Mark Spend Done</Button>
+                      )}
+                      {hasFullAccess && !hasMilestones && cardActions.canDisburse && (
+                        <Button block size="small" style={{ background: '#7c3aed', color: '#fff', borderColor: '#7c3aed' }} icon={<DollarOutlined />} onClick={() => openStatusModal('disbursed', 'Disbursed')}>Mark Disbursed</Button>
+                      )}
+                      {hasFullAccess && hasMilestones && loanActions.buttons.map((b) => (
+                        <Button key={b.type} block size="small" onClick={() => { actionForm.resetFields(); setActionModal({ open: true, type: b.type }); }}>{b.label}</Button>
+                      ))}
+                      {hasFullAccess && hasMilestones && loanActions.canDisburse && (
+                        <Button block size="small" style={{ background: '#7c3aed', color: '#fff', borderColor: '#7c3aed' }} icon={<DollarOutlined />} onClick={() => openStatusModal('disbursed', 'Disbursed')}>Mark Disbursed</Button>
+                      )}
+                      {hasFullAccess && isLoan && LOAN_EDITABLE_FROM.includes(lead.status) && (
+                        <Button block size="small" icon={<EditOutlined />} onClick={() => { loanForm.setFieldsValue({ loanAmount: lead.loanAmount }); setLoanOpen(true); }}>Edit Loan Amount</Button>
+                      )}
+                      {canChangeProduct && (
+                        <Button block size="small" icon={<SwapOutlined />} onClick={openProductModal}>Change Product</Button>
+                      )}
+                      {hasFullAccess && REJECTABLE_FROM.includes(lead.status) && (
+                        <Button block size="small" danger icon={<CloseOutlined />} onClick={() => openStatusModal('rejected', 'Rejected')}>Reject</Button>
+                      )}
+                    </>
                   )}
                   {et === 'coordinator' && !['disbursed', 'rejected'].includes(lead.status) && (
                     <div style={{ marginTop: 4 }}>
                       <div style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 }}>Assign Employees</div>
-                      <Select allowClear placeholder="CPV employee" loading={assigningEmployee === 'cpv'} value={lead.assignedCpvEmployee?._id || undefined} onChange={(val) => assignEmployee(val || null, 'cpv')} size="small" style={{ width: '100%', marginBottom: 4 }} options={employees.filter((e) => e.isActive && e.employeeType === 'cpv').map((e) => ({ value: e._id, label: e.name || e.email }))} />
-                      <Select allowClear placeholder="Sales employee" loading={assigningEmployee === 'sales'} value={lead.assignedSalesEmployee?._id || undefined} onChange={(val) => assignEmployee(val || null, 'sales')} size="small" style={{ width: '100%' }} options={employees.filter((e) => e.isActive && e.employeeType === 'sales').map((e) => ({ value: e._id, label: e.name || e.email }))} />
+                      <Select showSearch optionFilterProp="label" allowClear placeholder="CPV employee" loading={assigningEmployee === 'cpv'} value={lead.assignedCpvEmployee?._id || undefined} onChange={(val) => assignEmployee(val || null, 'cpv')} size="small" style={{ width: '100%', marginBottom: 4 }} options={employees.filter((e) => e.isActive && e.employeeType === 'cpv').map((e) => ({ value: e._id, label: e.name || e.email }))} />
+                      <Select showSearch optionFilterProp="label" allowClear placeholder="Sales employee" loading={assigningEmployee === 'sales'} value={lead.assignedSalesEmployee?._id || undefined} onChange={(val) => assignEmployee(val || null, 'sales')} size="small" style={{ width: '100%' }} options={employees.filter((e) => e.isActive && e.employeeType === 'sales').map((e) => ({ value: e._id, label: e.name || e.email }))} />
                     </div>
                   )}
                   {/* Status (lead label) for Coordinator + Sales — same options and stage rule as the agency Status card */}
                   {hasFullAccess && ['submitted', 'under_review', 'assigned'].includes(lead.status) && (
                     <div style={{ marginTop: 4 }}>
                       <div style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 }}>Status</div>
-                      <Select placeholder="Set stage..." value={lead.employeeStatus?._id || lead.employeeStatus || undefined} loading={empStatusSaving} onChange={(val) => updateEmpStatus(val || null)} size="small" style={{ width: '100%' }} options={labelStatuses.map((s) => ({ value: s._id, label: <Tag color={s.color}>{s.label}</Tag> }))} />
+                      <Select showSearch optionFilterProp="searchText" placeholder="Set stage..." value={lead.employeeStatus?._id || lead.employeeStatus || undefined} loading={empStatusSaving} onChange={(val) => updateEmpStatus(val || null)} size="small" style={{ width: '100%' }} options={labelStatuses.map((s) => ({ value: s._id, searchText: s.label, label: <Tag color={s.color}>{s.label}</Tag> }))} />
                     </div>
                   )}
                   {/* Status Label — hidden per request, keep code for later restore
@@ -1248,7 +1420,7 @@ export default function LeadDetail() {
                   */}
                   <div style={{ marginTop: 4 }}>
                     <div style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 }}>Consent</div>
-                    <Select placeholder="Set consent..." value={lead.consentStatus?._id || lead.consentStatus || undefined} loading={consentStatusSaving} onChange={(val) => updateConsentStatus(val || null)} size="small" style={{ width: '100%' }} options={consentStatuses.map((s) => ({ value: s._id, label: <Tag color={s.color}>{s.label}</Tag> }))} />
+                    <Select showSearch optionFilterProp="searchText" placeholder="Set consent..." value={lead.consentStatus?._id || lead.consentStatus || undefined} loading={consentStatusSaving} onChange={(val) => updateConsentStatus(val || null)} size="small" style={{ width: '100%' }} options={consentOptions(consentStatuses, lead.consentStatus)} />
                   </div>
                   {/* Loan Status — hidden per request, keep code for later restore
                   {isLoan && loanStatuses.length > 0 && (
@@ -1268,15 +1440,15 @@ export default function LeadDetail() {
             <>
               {['submitted', 'under_review', 'assigned'].includes(lead.status) && (
                 <Card size="small" title={sectionLabel('Status')} style={cardStyle} styles={{ body: cardBodyStyle }}>
-                  <Select placeholder="Set stage..." value={lead.employeeStatus?._id || lead.employeeStatus || undefined} loading={empStatusSaving} onChange={(val) => updateEmpStatus(val || null)} size="small" style={{ width: '100%' }} options={labelStatuses.map((s) => ({ value: s._id, label: <Tag color={s.color}>{s.label}</Tag> }))} />
+                  <Select showSearch optionFilterProp="searchText" placeholder="Set stage..." value={lead.employeeStatus?._id || lead.employeeStatus || undefined} loading={empStatusSaving} onChange={(val) => updateEmpStatus(val || null)} size="small" style={{ width: '100%' }} options={labelStatuses.map((s) => ({ value: s._id, searchText: s.label, label: <Tag color={s.color}>{s.label}</Tag> }))} />
                 </Card>
               )}
               <Card size="small" title={sectionLabel('Consent')} style={cardStyle} styles={{ body: cardBodyStyle }}>
-                <Select placeholder="Set consent status..." value={lead.consentStatus?._id || lead.consentStatus || undefined} loading={consentStatusSaving} onChange={(val) => updateConsentStatus(val || null)} size="small" style={{ width: '100%' }} options={consentStatuses.map((s) => ({ value: s._id, label: <Tag color={s.color}>{s.label}</Tag> }))} />
+                <Select showSearch optionFilterProp="searchText" placeholder="Set consent status..." value={lead.consentStatus?._id || lead.consentStatus || undefined} loading={consentStatusSaving} onChange={(val) => updateConsentStatus(val || null)} size="small" style={{ width: '100%' }} options={consentOptions(consentStatuses, lead.consentStatus)} />
               </Card>
               {isLoan && loanStatuses.length > 0 && (
                 <Card size="small" title={sectionLabel('Loan Status')} style={cardStyle} styles={{ body: cardBodyStyle }}>
-                  <Select allowClear placeholder="Set loan stage..." value={lead.loanStatus?._id || lead.loanStatus || undefined} loading={loanStatusSaving} onChange={(val) => updateLoanStatus(val || null)} size="small" style={{ width: '100%' }} options={loanStatuses.map((s) => ({ value: s._id, label: <Tag color={s.color}>{s.label}</Tag> }))} />
+                  <Select showSearch optionFilterProp="searchText" allowClear placeholder="Set loan stage..." value={lead.loanStatus?._id || lead.loanStatus || undefined} loading={loanStatusSaving} onChange={(val) => updateLoanStatus(val || null)} size="small" style={{ width: '100%' }} options={loanStatuses.map((s) => ({ value: s._id, searchText: s.label, label: <Tag color={s.color}>{s.label}</Tag> }))} />
                 </Card>
               )}
             </>
@@ -1305,7 +1477,7 @@ export default function LeadDetail() {
               )}
               {role === 'admin' && isLoan && loanStatuses.length > 0 && (
                 <Card size="small" title={sectionLabel('Loan Status')} style={cardStyle} styles={{ body: cardBodyStyle }}>
-                  <Select allowClear placeholder="Set loan stage..." value={lead.loanStatus?._id || lead.loanStatus || undefined} loading={loanStatusSaving} onChange={(val) => updateLoanStatus(val || null)} size="small" style={{ width: '100%' }} options={loanStatuses.map((s) => ({ value: s._id, label: <Tag color={s.color}>{s.label}</Tag> }))} />
+                  <Select showSearch optionFilterProp="searchText" allowClear placeholder="Set loan stage..." value={lead.loanStatus?._id || lead.loanStatus || undefined} loading={loanStatusSaving} onChange={(val) => updateLoanStatus(val || null)} size="small" style={{ width: '100%' }} options={loanStatuses.map((s) => ({ value: s._id, searchText: s.label, label: <Tag color={s.color}>{s.label}</Tag> }))} />
                 </Card>
               )}
             </>
@@ -1315,15 +1487,16 @@ export default function LeadDetail() {
           {product && (
             <div style={{ background: '#fff', borderRadius: 14, border: '1px solid #e2e8f0', padding: '16px 18px', marginBottom: 12, boxShadow: '0 1px 6px rgba(0,0,0,0.04)' }}>
               <div style={{ fontWeight: 700, fontSize: 14, color: '#0f172a', marginBottom: 2 }}>
-                {isLoan ? lead.loanProduct?.name : lead.cardProduct?.name}
+                {product.name}
               </div>
               <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: ['approved', 'disbursed'].includes(lead.status) ? 8 : 12 }}>
                 {lead.bank?.name || ''}
-                {!isLoan && lead.cardProduct?.cardType && (
-                  <> · {({ regular: 'Regular', premium: 'Premium', rewards_lifestyle: 'Rewards & Lifestyle', travel: 'Travel', ecommerce: 'E-Commerce', legacy: 'Legacy' })[lead.cardProduct.cardType] || lead.cardProduct.cardType}</>
+                {lead.productType === 'account' && <> · Account</>}
+                {lead.productType === 'credit_card' && lead.cardProduct?.cardType && (
+                  <> · {cardTypeLabel(cardTypeLabels, lead.cardProduct.cardType)}</>
                 )}
                 {isLoan && lead.loanProduct?.loanCategory && (
-                  <> · {lead.loanProduct.loanCategory === 'mortgage' ? 'Mortgage' : lead.loanProduct.loanCategory === 'business' ? 'Business Loan' : 'Personal Loan'}</>
+                  <> · {loanKindLabel(lead.loanProduct.loanCategory)}</>
                 )}
               </div>
               {['approved', 'disbursed'].includes(lead.status) && (
@@ -1337,7 +1510,7 @@ export default function LeadDetail() {
                   <div>
                     <div style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 3 }}>Min Salary</div>
                     <div style={{ fontWeight: 700, fontSize: 15, color: '#0f172a' }}>
-                      {aed(isLoan ? lead.loanProduct?.minSalary : matchedCardBracket?.minimumSalary)}
+                      {aed(minSalary)}
                     </div>
                   </div>
                   {/* Payout is hidden from agency staff (Coordinator, CPV, Sales) — only the agency owner and Accountant see it. */}
@@ -1364,15 +1537,15 @@ export default function LeadDetail() {
                       <div style={{ fontSize: 11, color: '#64748b' }}>Rate: {lead.loanProduct.interestRateRange}</div>
                     )}
                   </div>
-                  {!isLoan && lead.cardProduct?.cardImage && (
-                    <img src={`${UPLOADS_BASE}/card-images/${lead.cardProduct.cardImage}`} alt={lead.cardProduct.name} style={{ height: 46, objectFit: 'contain', borderRadius: 5, boxShadow: '0 2px 6px rgba(0,0,0,0.12)' }} />
+                  {productImgSrc && (
+                    <img src={productImgSrc} alt={product.name} style={{ height: 46, objectFit: 'contain', borderRadius: 5, boxShadow: '0 2px 6px rgba(0,0,0,0.12)' }} />
                   )}
                 </div>
               </div>
               {isLoan && (lead.loanAmount > 0 || lead.loanType) && (
                 <div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                   {lead.loanAmount > 0 && <InfoItem label="Loan Amount" value={aed(lead.loanAmount)} />}
-                  {lead.loanType && <InfoItem label="Loan Type" value={{ new_stl_loan: 'New STL Loan', buyout: 'Buyout', pdc: 'PDC', business_loan: 'Business Loan', sme_new_loan: 'SME New Loan', sme_buyout_loan: 'SME Buyout Loan', pos_loan_non_bank: 'POS Loan / Non Bank' }[lead.loanType] || lead.loanType} />}
+                  {lead.loanType && <InfoItem label="Loan Type" value={LOAN_TYPE_LABELS[lead.loanType] || lead.loanType} />}
                   {lead.loanProduct?.maxLoanAmount > 0 && <InfoItem label="Max Loan" value={aed(lead.loanProduct.maxLoanAmount)} />}
                 </div>
               )}
@@ -1396,19 +1569,24 @@ export default function LeadDetail() {
                   <div style={{ fontSize: 10, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 2 }}>Your Commission</div>
                   <div style={{ fontSize: 20, fontWeight: 700, color: '#0f172a' }}>{aed(lead.myCommission)}</div>
                   {lead.myCommissionStatus !== 'none' && (
-                    <Tag color={lead.myCommissionStatus === 'paid' ? 'green' : 'gold'} style={{ marginTop: 4 }}>
-                      {lead.myCommissionStatus === 'paid' ? 'Paid' : 'Pending'}
+                    <Tag color={overrideStatusTag(lead.myCommissionStatus).color} style={{ marginTop: 4 }}>
+                      {overrideStatusTag(lead.myCommissionStatus).label}
                     </Tag>
                   )}
                   {lead.myCommissionPaidAt && (
-                    <div style={{ fontSize: 11, color: '#888', marginTop: 3 }}>Paid {new Date(lead.myCommissionPaidAt).toLocaleDateString()}</div>
+                    <div style={{ fontSize: 11, color: '#888', marginTop: 3 }}>
+                      Paid {new Date(lead.myCommissionPaidAt).toLocaleDateString()}
+                      {lead.myCommissionStatus === 'clawed_back' && <span style={{ color: '#dc2626', fontWeight: 600 }}> · Clawed back</span>}
+                    </div>
                   )}
                 </div>
               ) : role === 'agency' ? (
                 <div>
                   <div style={{ fontSize: 10, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 2 }}>Payable to Admin</div>
                   <div style={{ fontSize: 22, fontWeight: 700, color: '#0f172a' }}>{aed(lead.grossCommission)}</div>
-                  {lead.commissionStatus !== 'none' && (
+                  {AGENCY_PAY_TAGS[lead.agencyPaymentStatus] ? (
+                    <Tag color={AGENCY_PAY_TAGS[lead.agencyPaymentStatus].color} style={{ marginTop: 4 }}>{AGENCY_PAY_TAGS[lead.agencyPaymentStatus].label}</Tag>
+                  ) : lead.commissionStatus !== 'none' && (
                     <Tag color={COMM_COLORS[lead.commissionStatus]} style={{ marginTop: 4 }}>{COMM_LABELS[lead.commissionStatus]}</Tag>
                   )}
                 </div>
@@ -1435,9 +1613,21 @@ export default function LeadDetail() {
                       <Tag color={COMM_COLORS[lead.commissionStatus]} style={{ marginTop: 4 }}>{COMM_LABELS[lead.commissionStatus]}</Tag>
                     )}
                     {lead.commissionPaidAt && (
-                      <div style={{ fontSize: 11, color: '#888', marginTop: 3 }}>Paid {new Date(lead.commissionPaidAt).toLocaleDateString()}</div>
+                      <div style={{ fontSize: 11, color: '#888', marginTop: 3 }}>
+                        Paid {new Date(lead.commissionPaidAt).toLocaleDateString()}
+                        {locked && <span style={{ color: '#dc2626', fontWeight: 600 }}> · Clawed back</span>}
+                      </div>
+                    )}
+                    {role === 'admin' && lead.commissionStatus === 'paid' && lead.commissionTakenBack > 0 && (
+                      <div style={{ fontSize: 11, color: '#dc2626', marginTop: 3 }}>{aed(lead.commissionTakenBack)} taken back</div>
                     )}
                   </div>
+                  {role === 'admin' && lead.smallAgency && (
+                    <>
+                      <Divider style={{ margin: '10px 0' }} />
+                      <SmallAgencyShare lead={lead} />
+                    </>
+                  )}
                 </>
               )}
             </Card>
@@ -1446,8 +1636,43 @@ export default function LeadDetail() {
         </Col>
       </Row>
 
+      {/* Clawback modal (agency owner) */}
+      <Modal
+        title="Clawback this card?"
+        open={clawback.open}
+        onCancel={() => !clawback.saving && setClawback({ open: false, reason: '', saving: false })}
+        onOk={confirmClawback}
+        okText="Clawback"
+        okButtonProps={{ danger: true, disabled: !clawback.reason.trim() }}
+        confirmLoading={clawback.saving}
+        destroyOnClose
+        width={440}
+      >
+        <div style={{ fontSize: 13, color: '#334155', marginBottom: 6 }}>
+          {clawbackConfirmText(lead.clawback)}
+        </div>
+        {lead.clawback?.until && (
+          <div style={{ fontSize: 12, color: '#94a3b8', marginBottom: 12 }}>
+            Clawback allowed until {new Date(lead.clawback.until).toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' })}
+          </div>
+        )}
+        <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Reason</div>
+        <Input.TextArea
+          rows={3}
+          maxLength={300}
+          showCount
+          placeholder="e.g. Customer closed the card"
+          value={clawback.reason}
+          onChange={(e) => setClawback((c) => ({ ...c, reason: e.target.value }))}
+        />
+      </Modal>
+
       {/* Status update modal */}
-      <Modal title={`Move to: ${statusModal.label}`} open={statusModal.open} onCancel={() => setStatusModal({ open: false, status: null, label: '' })} onOk={confirmStatusUpdate} okText="Confirm" confirmLoading={statusSaving} destroyOnClose>
+      <Modal title={`Move to: ${statusModal.label}`} open={statusModal.open} onCancel={() => setStatusModal({ open: false, status: null, label: '' })} onOk={confirmStatusUpdate} okText={isLoan && statusModal.status === 'disbursed' ? 'Yes, mark disbursed' : 'Confirm'} confirmLoading={statusSaving} destroyOnClose>
+        {isLoan && statusModal.status === 'disbursed' && <FinalLoanAmount lead={lead} />}
+        {role === 'admin' && statusModal.status === 'rejected' && hasPaidPart(lead) && (
+          <Alert type="warning" showIcon style={{ marginBottom: 12, borderRadius: 10 }} title="Money was already paid for this lead. It will be taken back from the next payouts." />
+        )}
         <Form form={statusNoteForm} layout="vertical">
           <Form.Item name="note" label="Note (optional)">
             <Input.TextArea rows={3} placeholder="Add a note for this stage update..." />
@@ -1492,12 +1717,12 @@ export default function LeadDetail() {
             </Col>
             <Col xs={24} sm={12}>
               <Form.Item name="city" label="City">
-                <Select allowClear placeholder="Select city" options={CITIES} />
+                <Select showSearch optionFilterProp="label" allowClear placeholder="Select city" options={CITIES} />
               </Form.Item>
             </Col>
             <Col xs={24} sm={12}>
               <Form.Item name="visaType" label="Visa Type">
-                <Select allowClear placeholder="Select visa type" options={VISA_OPTIONS} />
+                <Select showSearch optionFilterProp="label" allowClear placeholder="Select visa type" options={VISA_OPTIONS} />
               </Form.Item>
             </Col>
             <Col xs={24} sm={12}>
@@ -1598,7 +1823,7 @@ export default function LeadDetail() {
                   options={cardProducts.map((c) => ({ value: c._id, label: `${c.name} — ${c.bank?.name || ''}` }))}
                 />
               </Form.Item>
-              {selectedCard?.commissionBrackets?.length > 0 && (
+              {selectedCard?.commissionBrackets?.length > 0 && !completeSalaryBased && (
                 <Form.Item name="salaryBracket" label="Salary Bracket" rules={[{ required: true, message: 'Select salary bracket' }]}>
                   <Select
                     onChange={onCompleteBracketSelect}
@@ -1615,6 +1840,16 @@ export default function LeadDetail() {
                 <div style={{ background: '#f0fdf4', border: '1px solid #86efac', borderRadius: 8, padding: '10px 14px', marginBottom: 8 }}>
                   <div style={{ fontSize: 11, color: '#166534', fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.5 }}>Expected Earning</div>
                   <div style={{ fontWeight: 800, fontSize: 18, color: '#15803d' }}>{aed(selectedBracket.payable)}</div>
+                  {completeSalaryBased && (
+                    <div style={{ fontSize: 11, color: '#166534', marginTop: 2 }}>
+                      Salary tier <span style={{ whiteSpace: 'nowrap' }}>{aedSymbol()}{tierRangeText(selectedCard.commissionBrackets, selectedBracket.minimumSalary)}</span> · client salary {aed(lead.customerSalary)}
+                    </div>
+                  )}
+                </div>
+              )}
+              {completeSalaryBased && !selectedBracket && (
+                <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 8, padding: '10px 14px', marginBottom: 8, fontSize: 12, color: '#b91c1c', fontWeight: 600 }}>
+                  Client salary ({aed(lead.customerSalary)}) is below this card's minimum of {aed(lowestTierSalary(selectedCard.commissionBrackets))}. Choose another card.
                 </div>
               )}
             </>

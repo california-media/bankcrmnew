@@ -6,7 +6,7 @@ const { getFilename } = require('../middleware/upload.middleware');
 const isStaff = (user) => user.role === 'admin';
 
 const POPULATE = [
-  { path: 'createdBy', select: 'name email role isSuperAgent' },
+  { path: 'createdBy', select: 'name email role isSuperAgent isSmallAgency companyName' },
   { path: 'messages.sender', select: 'name email role' },
 ];
 
@@ -65,7 +65,7 @@ exports.list = async (req, res) => {
     if (req.query.status) filter.status = req.query.status;
     const tickets = await SupportTicket.find(filter)
       .select('-messages.attachments')
-      .populate('createdBy', 'name email role isSuperAgent')
+      .populate('createdBy', 'name email role isSuperAgent isSmallAgency companyName')
       .sort({ lastMessageAt: -1 })
       .lean();
     res.json(tickets.map((t) => ({

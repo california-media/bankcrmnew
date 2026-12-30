@@ -102,6 +102,8 @@ app.use('/api/legal',             require('./routes/legalPage.routes'));
 app.use('/api/featured-products', require('./routes/featuredProduct.routes'));
 app.use('/api/credit-notes',      require('./routes/creditNote.routes'));
 app.use('/api/clawbacks',         require('./routes/clawback.routes'));
+app.use('/api/payout-corrections', require('./routes/payoutCorrection.routes'));
+app.use('/api/small-agencies',    require('./routes/smallAgency.routes'));
 app.use('/api/files',             require('./routes/files.routes'));
 app.use('/api/invoices',          require('./routes/invoice.routes'));
 app.use('/api/company-settings',  require('./routes/companySettings.routes'));

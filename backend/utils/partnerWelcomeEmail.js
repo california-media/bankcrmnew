@@ -1,4 +1,4 @@
-// Welcome email for a new referral partner (agent / super agent) — the same
+// Welcome email for a new referral partner (agent / super agent / small agency) — the same
 // design as the WhatsApp welcome image, as email-safe HTML (tables + inline
 // styles). The logo and QR code are inline attachments: cid:logo / cid:qr.
 
@@ -32,14 +32,14 @@ const STEPS = [
 ];
 
 // Dark footer shared by the built-in and the admin-designed welcome email.
-const footerRow = (appUrl) => {
+const footerRow = (appUrl, smallAgency) => {
   const year = new Date().getFullYear();
   return `  <tr><td bgcolor="#22228A" style="background:#22228A;background-image:linear-gradient(135deg,#1B1B5E,#2A2AA0);border-radius:0 0 16px 16px;padding:28px 36px;">
     <p style="margin:0 0 6px;${FONT}font-size:16px;font-weight:bold;color:#ffffff;">Important updates from MySilah</p>
     <p style="margin:0 0 18px;${FONT}font-size:12px;line-height:19px;color:#D6D8F5;">To make sure you never miss an update, add us to your contacts or mark this email as &ldquo;Primary&rdquo;.</p>
     <div style="border-top:1px solid #4A4AA8;margin:0 0 16px;font-size:0;line-height:0;">&nbsp;</div>
     <p style="margin:0 0 16px;${FONT}font-size:12px;line-height:19px;color:#ffffff;"><strong>Stay safe.</strong> MySilah will never ask for your password, UAE PASS PIN or one-time code by email, phone or WhatsApp.</p>
-    <p style="margin:0 0 6px;${FONT}font-size:11px;line-height:17px;color:#B9BCE8;">You received this message because you registered as a Referral Partner with MySilah.</p>
+    <p style="margin:0 0 6px;${FONT}font-size:11px;line-height:17px;color:#B9BCE8;">You received this message because you registered as a ${smallAgency ? 'Small Agency' : 'Referral Partner'} with MySilah.</p>
     <p style="margin:0 0 6px;${FONT}font-size:11px;color:#ffffff;"><a href="${appUrl}/privacy" style="color:#ffffff;">Privacy policy</a> &nbsp;|&nbsp; <a href="${appUrl}/terms" style="color:#ffffff;">Terms and conditions</a> &nbsp;|&nbsp; <a href="${appUrl}/agent/settings" style="color:#ffffff;">Email preferences</a></p>
     <p style="margin:0;${FONT}font-size:11px;color:#B9BCE8;">&copy; ${year} Silah L.L.C-FZ. Dubai</p>
   </td></tr>
@@ -48,9 +48,18 @@ const footerRow = (appUrl) => {
 
 const partnerWelcomeSubject = ({ name }) => `Welcome aboard, ${name}! Your MySilah partner code`;
 
-const partnerWelcomeHtml = ({ name, code, appUrl }) => {
+// One dashed box with a code.
+const codeBox = (label, code) => `<table role="presentation" cellpadding="0" cellspacing="0" style="background:#ffffff;border:1px dashed #7A6CFF;">
+          <tr><td style="padding:8px 16px 9px 14px;">
+            <p style="margin:0 0 2px;${FONT}font-size:10px;font-weight:bold;letter-spacing:1px;color:#6B6E96;">${label}</p>
+            <p style="margin:0;${FONT}font-size:19px;font-weight:bold;letter-spacing:1.5px;color:#1B1F7A;">${escapeHtml(code)}</p>
+          </td></tr>
+        </table>`;
+
+// A small agency (smallAgency) also gets joinCode, the code its agents join with.
+const partnerWelcomeHtml = ({ name, code, appUrl, smallAgency, joinCode }) => {
   const n = escapeHtml(name);
-  const c = escapeHtml(code);
+  const title = smallAgency ? 'Small Agency' : 'Referral Partner';
 
   const steps = STEPS.map(([num, color, title, text]) => `
           <td width="33%" valign="top" style="padding:0 5px;">
@@ -81,15 +90,12 @@ const partnerWelcomeHtml = ({ name, code, appUrl }) => {
   <tr><td style="padding:0 20px;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#EEF0FF" style="background:#EEF0FF;background-image:linear-gradient(135deg,#EAF2FF,#F3EEFF);border-radius:14px;">
       <tr><td style="padding:26px 26px 28px;">
-        <p style="margin:0 0 10px;${FONT}font-size:12px;font-weight:bold;letter-spacing:2px;color:#5B4DFF;">REFERRAL PARTNER</p>
+        <p style="margin:0 0 10px;${FONT}font-size:12px;font-weight:bold;letter-spacing:2px;color:#5B4DFF;">${title.toUpperCase()}</p>
         <h1 style="margin:0 0 14px;${FONT}font-size:30px;line-height:36px;font-weight:bold;color:#0A0C2E;">Welcome aboard, ${n}!</h1>
-        <p style="margin:0 0 18px;${FONT}font-size:15px;line-height:24px;color:#3D4270;">You are now a registered <strong>MySilah Referral Partner</strong>. Refer your network for financial products, and earn rewards on every successful referral.</p>
-        <table role="presentation" cellpadding="0" cellspacing="0" style="background:#ffffff;border:1px dashed #7A6CFF;">
-          <tr><td style="padding:8px 16px 9px 14px;">
-            <p style="margin:0 0 2px;${FONT}font-size:10px;font-weight:bold;letter-spacing:1px;color:#6B6E96;">YOUR PARTNER CODE</p>
-            <p style="margin:0;${FONT}font-size:19px;font-weight:bold;letter-spacing:1.5px;color:#1B1F7A;">${c}</p>
-          </td></tr>
-        </table>
+        <p style="margin:0 0 18px;${FONT}font-size:15px;line-height:24px;color:#3D4270;">You are now a registered <strong>MySilah ${title}</strong>. Refer your network for financial products, and earn rewards on every successful referral.</p>
+        ${codeBox('YOUR PARTNER CODE', code)}${smallAgency && joinCode ? `
+        <p style="margin:18px 0 8px;${FONT}font-size:14px;line-height:22px;color:#3D4270;">Give this code to your agents, so they can join you:</p>
+        ${codeBox('CODE FOR YOUR AGENTS', joinCode)}` : ''}
       </td></tr>
     </table>
   </td></tr>
@@ -159,7 +165,7 @@ const partnerWelcomeHtml = ({ name, code, appUrl }) => {
     </tr></table>
   </td></tr>
 
-${footerRow(appUrl)}
+${footerRow(appUrl, smallAgency)}
 </table>
 </td></tr>
 </table>
@@ -168,11 +174,11 @@ ${footerRow(appUrl)}
 };
 
 // Plain-text part — some inboxes show only this, and it helps deliverability.
-const partnerWelcomeText = ({ name, code, appUrl }) => `Welcome aboard, ${name}!
+const partnerWelcomeText = ({ name, code, appUrl, smallAgency, joinCode }) => `Welcome aboard, ${name}!
 
-You are now a registered MySilah Referral Partner. Refer your network for financial products, and earn rewards on every successful referral.
+You are now a registered MySilah ${smallAgency ? 'Small Agency' : 'Referral Partner'}. Refer your network for financial products, and earn rewards on every successful referral.
 
-Your partner code: ${code}
+Your partner code: ${code}${smallAgency && joinCode ? `\nCode for your agents: ${joinCode} (they join you with it)` : ''}
 
 Start earning in 3 steps:
 ${STEPS.map(([num, , title, text]) => `${num}. ${title}: ${text}`).join('\n')}
@@ -202,7 +208,7 @@ const WELCOME_FIELDS = [
   { key: 'referral_code', label: 'Referral code' },
   { key: 'referral_link', label: 'Referral link' },
   { key: 'sign_in_link', label: 'Sign-in link' },
-  { key: 'super_agent_code', label: 'Super agent code' },
+  { key: 'super_agent_code', label: 'Super agent / small agency code' },
 ];
 
 const welcomeFieldValues = (user, appUrl) => ({
@@ -249,7 +255,7 @@ const htmlToText = (html) => String(html)
   .replace(/\n{3,}/g, '\n\n')
   .trim();
 
-const customWelcomeEmail = ({ subject, bodyHtml }, values, appUrl) => {
+const customWelcomeEmail = ({ subject, bodyHtml }, values, appUrl, smallAgency = false) => {
   const body = fillFields(emailSafeBody(bodyHtml), values, true);
   const html = `<!doctype html>
 <html>
@@ -267,7 +273,7 @@ const customWelcomeEmail = ({ subject, bodyHtml }, values, appUrl) => {
 ${body}
   </td></tr>
 
-${footerRow(appUrl)}
+${footerRow(appUrl, smallAgency)}
 </table>
 </td></tr>
 </table>

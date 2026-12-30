@@ -394,14 +394,14 @@ test('reject top-up twice at once → only one matches the pending request, the 
 
 // ── Agency bill payment overage (submitPayout) ──────────────────────
 
-function stubSubmit(t, wallet) {
+function stubSubmit(t, wallet, grossCommission = 800) {
   const db = stubAgency(t, wallet);
   t.mock.method(User, 'findById', (id) => {
     db.reads += 1;
     return chainOf(User.hydrate({ _id: id, role: 'agency', name: 'Prime', bucketBalance: db.bucketBalance, clawbackDue: db.clawbackDue }));
   });
   t.mock.method(User, 'find', () => chainOf([]));
-  const lead = Lead.hydrate({ _id: LEAD_1, agency: AGENCY, agent: AGENCY, customerName: 'C', grossCommission: 800, agencyPaymentStatus: 'pending' });
+  const lead = Lead.hydrate({ _id: LEAD_1, agency: AGENCY, agent: AGENCY, customerName: 'C', grossCommission, agencyPaymentStatus: 'pending' });
   t.mock.method(Lead, 'find', () => chainOf([lead]));
   const leadUpdates = [];
   t.mock.method(Lead, 'updateMany', async (...args) => { leadUpdates.push(args); return { matchedCount: 1, modifiedCount: 1 }; });
@@ -433,6 +433,21 @@ test('submitPayout: the overage (amount the agency typed, not confirmed) is a pl
   assert.equal(payouts[0].clawbackRepaid, undefined);
   assert.equal(payouts[0].walletNote, undefined);
 });
+
+// A commission in % can have more than two decimals, and the app sends the wallet amount as it is.
+for (const [why, balance, left] of [
+  ['the wallet pays the rounded bill', 5000, 3334.57],
+  ['the wallet holds just the bill', 1665.426, 0],
+]) {
+  test(`submitPayout: a bill of 1,665.426 paid from the wallet is received at once: ${why}`, async (t) => {
+    const { db, payouts, leadUpdates } = stubSubmit(t, { bucketBalance: balance }, 1665.426);
+    const res = await submit({ amountPaid: 0, bucketUsedAmount: 1665.4260000000002 });
+    assert.equal(res.statusCode, 201, JSON.stringify(res.body));
+    assert.equal(leadUpdates[0][1].agencyPaymentStatus, 'received', 'not open for a second payment');
+    assert.equal(Math.round(db.bucketBalance * 1000) / 1000, left);
+    assert.deepEqual([payouts[0].totalSelected, payouts[0].bucketAdded], [1665.43, 0]);
+  });
+}
 
 test('submitPayout: the wallet no longer holds the bucket used → 400 "Not enough in the wallet", no lead marked, nothing written', async (t) => {
   const { db, payouts, leadUpdates } = stubSubmit(t, { bucketBalance: 300 });

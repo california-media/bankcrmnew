@@ -27,6 +27,14 @@ const ENGAGEMENT_STATUSES = [
   'closed_deal',
 ];
 
+const smallAgencyRateSchema = new mongoose.Schema(
+  {
+    product: { type: mongoose.Schema.Types.ObjectId },
+    brackets: [{ minimumSalary: { type: Number }, total: { type: Number }, agentAmount: { type: Number }, _id: false }],
+  },
+  { _id: false }
+);
+
 const leadSchema = new mongoose.Schema(
   {
     leadNumber: { type: String, unique: true, sparse: true },
@@ -84,6 +92,23 @@ const leadSchema = new mongoose.Schema(
     // Super agent attached to the submitting agent at submit time. Locked on
     // the lead so later deactivation of the super agent doesn't affect it.
     superAgent: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    // Small agency this lead belongs to (its own lead or its agent's), and its
+    // amounts per salary level on the day the lead was submitted. The lead is paid
+    // by these, not by the rates of later. See services/smallAgency.service.
+    smallAgency: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    smallAgencyRate: { type: smallAgencyRateSchema, default: undefined },
+    // False when the small agency was switched off at the approval: the lead never
+    // counts for its monthly slab bonus.
+    slabCounts: { type: Boolean },
+    // Its extra in a PAID slab bonus: amount = the loan amount it was paid for,
+    // takenBack = see services/leadMoney.service.
+    slabBonus: {
+      payout: { type: mongoose.Schema.Types.ObjectId, ref: 'SlabBonusPayout' },
+      month: { type: String },
+      extra: { type: Number },
+      amount: { type: Number },
+      takenBack: { type: Number },
+    },
     agencyOverrideAmount: { type: Number, default: 0 },
     agencyOverrideAgency: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     // Payout lifecycle for the agency override amount — separate from
@@ -91,6 +116,13 @@ const leadSchema = new mongoose.Schema(
     // out independently. Mirrors commissionStatus's none/pending/paid states.
     agencyOverrideStatus: { type: String, enum: ['none', 'pending', 'paid', 'clawed_back'], default: 'none' },
     agencyOverridePaidAt: { type: Date },
+    // Of a PAID commission / share: how much was taken back since (rejected lead,
+    // lower loan amount). See services/leadMoney.service.
+    commissionTakenBack: { type: Number, default: 0 },
+    agencyOverrideTakenBack: { type: Number, default: 0 },
+    // The loan amount each of them was paid for. Set when it changes after the payment.
+    commissionLoanAmount: { type: Number },
+    agencyOverrideLoanAmount: { type: Number },
     // Commission rules this lead is calculated with (see commission.service).
     // Missing = 1 (leads created before super-agent own-lead bonus / loan SA Differ %).
     commissionRuleVersion: { type: Number },
@@ -188,6 +220,8 @@ const leadSchema = new mongoose.Schema(
     agencyPaymentStatus: { type: String, enum: ['pending', 'agency_paid', 'received', 'refunded', 'cancelled'], default: 'pending' },
     agencyPaymentReceivedAt: { type: Date },
     agencyPaymentNote: { type: String, trim: true },
+    // The payment that marked the lead paid (services/agencyPayment.service.js).
+    agencyPayout: { type: mongoose.Schema.Types.ObjectId, ref: 'AgencyPayout' },
     disbursementReceipt: { type: String, trim: true },
     disbursementReceiptFile: { type: String, trim: true },
     disbursementReceiptAt: { type: Date },
@@ -333,5 +367,6 @@ leadSchema.pre('save', async function () {
 // Per-agent month counts (stats, challenges) and month-wide status scans (leaderboard, promotions).
 leadSchema.index({ agent: 1, createdAt: 1 });
 leadSchema.index({ status: 1, createdAt: 1 });
+leadSchema.index({ smallAgency: 1, productType: 1 }, { partialFilterExpression: { smallAgency: { $type: 'objectId' } } });
 
 module.exports = mongoose.model('Lead', leadSchema);

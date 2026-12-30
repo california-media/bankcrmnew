@@ -114,12 +114,12 @@ test('people: under 2 characters -> [] without a query; the search text is regex
 test('options: agencies and super agents by name; nationalities and locations cleaned and sorted', async (t) => {
   t.mock.method(User, 'find', (f) => query(f.role === 'agency'
     ? [{ _id: 'z', name: 'Zeta' }, { _id: 'b', companyName: 'Beta LLC' }, { _id: 'm', email: 'm@x.ae' }]
-    : [{ _id: 's', name: 'Sam' }]));
+    : [{ _id: 's', name: 'Sam' }, { _id: 'c', name: 'Omar', companyName: 'City Finance', isSmallAgency: true }]));
   t.mock.method(User, 'distinct', async (field) => (field === 'nationality' ? ['UAE', null, '', 'India', ' India'] : ['Dubai', 'Abu Dhabi', null]));
   const res = await run(ctrl.options, {});
   assert.deepEqual(res.body, {
     agencies: [{ _id: 'b', name: 'Beta LLC' }, { _id: 'm', name: 'm@x.ae' }, { _id: 'z', name: 'Zeta' }],
-    superAgents: [{ _id: 's', name: 'Sam' }],
+    superAgents: [{ _id: 'c', name: 'City Finance', isSmallAgency: true }, { _id: 's', name: 'Sam', isSmallAgency: false }],
     nationalities: ['India', 'UAE'],
     locations: ['Abu Dhabi', 'Dubai'],
   });

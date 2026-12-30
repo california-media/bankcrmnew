@@ -4,6 +4,8 @@ const { getFilename, deleteFromS3 } = require('../middleware/upload.middleware')
 const { resolveAgencyId } = require('../middleware/auth.middleware');
 const { clearPublicCardCache, notifyWebsiteProductsChanged } = require('../utils/publicCardCache');
 const { cleanCardTypes } = require('./cardType.controller');
+const { withLevelIds } = require('../utils/productLevels');
+const { overlayProducts } = require('../services/smallAgency.service');
 
 const POPULATE = [
   { path: 'bank', select: 'name code isActive logo' },
@@ -33,7 +35,7 @@ exports.list = async (req, res) => {
       ];
     }
     const cards = await CardProduct.find(filter).populate(POPULATE).sort({ name: 1 });
-    res.json(cards);
+    res.json(await overlayProducts(cards, 'credit_card', req.user));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -60,7 +62,7 @@ exports.create = async (req, res) => {
       }
     }
 
-    const commissionBrackets = parseJsonField(req.body.commissionBrackets);
+    const commissionBrackets = withLevelIds(parseJsonField(req.body.commissionBrackets));
     const cashbackCategories = parseJsonField(req.body.cashbackCategories);
     const rewardBadges = parseJsonField(req.body.rewardBadges);
     const benefits = req.body.benefits || '';
@@ -155,7 +157,8 @@ exports.update = async (req, res) => {
       update.assignedAgencies = parseJsonField(req.body.assignedAgencies);
     }
     if (req.body.commissionBrackets !== undefined) {
-      update.commissionBrackets = parseJsonField(req.body.commissionBrackets);
+      const before = await CardProduct.findById(req.params.id).select('commissionBrackets').lean();
+      update.commissionBrackets = withLevelIds(parseJsonField(req.body.commissionBrackets), before?.commissionBrackets);
     }
     if (req.body.cashbackCategories !== undefined) {
       update.cashbackCategories = parseJsonField(req.body.cashbackCategories);

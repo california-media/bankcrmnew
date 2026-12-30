@@ -52,7 +52,7 @@ function normalizeAudience(raw) {
     selectedIds: idList(a.selectedIds),
     agent: {
       agencyIds: idList(agent.agencyIds),
-      superAgent: oneOf(agent.superAgent, ['any', 'only', 'under'], 'any'),
+      superAgent: oneOf(agent.superAgent, ['any', 'only', 'small_agency', 'under'], 'any'),
       superAgentId: isId(agent.superAgentId) ? agent.superAgentId.toLowerCase() : null,
       activity: oneOf(agent.activity, ['any', 'no_leads', 'inactive_days'], 'any'),
       inactiveDays: inactiveDays(agent.inactiveDays),
@@ -85,7 +85,9 @@ function activityLeadFilter(agent, now = new Date()) {
 function buildAgentFilter(agent, excludeIds = null) {
   const f = { role: 'agent', ...ACTIVE };
   if (agent.agencyIds.length) f.agency = { $in: agent.agencyIds };
-  if (agent.superAgent === 'only') f.isSuperAgent = true;
+  // A small agency is stored as a super agent too: each choice picks only its own kind
+  if (agent.superAgent === 'only') Object.assign(f, { isSuperAgent: true, isSmallAgency: { $ne: true } });
+  if (agent.superAgent === 'small_agency') Object.assign(f, { isSuperAgent: true, isSmallAgency: true });
   if (agent.superAgent === 'under') f.superAgent = agent.superAgentId || { $ne: null };
   if (excludeIds) f._id = { $nin: excludeIds };
   if (agent.joinedFrom || agent.joinedTo) {

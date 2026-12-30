@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const XLSX = require('xlsx');
 const Lead = require('../models/Lead');
 const User = require('../models/User');
+const mongoose = require('mongoose');
 const CardProduct = require('../models/CardProduct');
 const Clawback = require('../models/Clawback');
 const CreditNote = require('../models/CreditNote');
@@ -655,7 +656,7 @@ test('lock: adminDeleteLead refuses a clawed-back lead, also one that was never 
     const lead = clawedLead(extra);
     stubLeadWrites(t, lead);
     const logged = t.mock.method(LeadDeletionLog, 'create', async (d) => d);
-    const deleted = t.mock.method(Lead.prototype, 'deleteOne', async () => ({ deletedCount: 1 }));
+    const deleted = t.mock.method(Lead, 'deleteOne', async () => ({ deletedCount: 1 }));
     const res = fakeRes();
     await leadCtrl.adminDeleteLead({ user: ADMIN_USER, params: { id: LEAD_ID } }, res);
     assert.equal(res.statusCode, 400, JSON.stringify(extra));
@@ -1357,4 +1358,48 @@ test('clawback: the read after the claim fails → the claim is given back, 500,
   assert.equal(seen.userUpdate.length, 0);
   assert.equal(seen.clawback.length, 0);
   assert.equal(seen.notifications.length, 0);
+});
+
+// ---- the lead's extra in a paid monthly slab bonus ----
+
+const SMALL = '111111111111111111111111';
+const slabWorld = (t, slabBonus) => {
+  const seen = stubClawback(t, { found: leadDoc({ smallAgency: SMALL, superAgent: SMALL, slabBonus }), users: { [AGENT]: { role: 'agent' }, [SMALL]: { role: 'agent' } } });
+  const saved = { status: 'approved', clawedBackAt: NOW, smallAgency: SMALL, slabBonus };
+  const populated = Lead.findById;
+  t.mock.method(Lead, 'findById', (i) => ({ select: () => ({ session: () => ({ lean: async () => saved }) }), populate: () => populated(i).populate() }));
+  t.mock.method(Lead, 'updateOne', async (...args) => { seen.leadUpdate.push(args); return { matchedCount: 1 }; });
+  t.mock.method(mongoose.connection, 'transaction', async (fn) => fn('S'));
+  const findById = User.findById;
+  t.mock.method(User, 'findById', (i) => { const q = findById(i); q.session = () => q; return q; });
+  return seen;
+};
+
+test('clawback after the monthly bonus was paid: only its own extra is owed, once', async (t) => {
+  const seen = slabWorld(t, { payout: CARD, month: '2026-09', extra: 50, amount: 0, takenBack: 0 });
+  const res = await runClawback();
+  assert.equal(res.statusCode, 200, res.body?.message);
+  assert.equal(seen.users[SMALL].clawbackDue, 50);
+  assert.deepEqual(seen.leadUpdate.at(-1)[1], { $set: { 'slabBonus.takenBack': 50 } });
+  const [note] = noteTo(seen, SMALL);
+  assert.equal(note.title, 'Monthly Bonus Clawed Back');
+  assert.match(note.body, /AED 50 /);
+});
+
+test('clawback of a lead without a paid extra: nothing more is owed', async (t) => {
+  for (const slabBonus of [undefined, { payout: CARD, month: '2026-09', extra: 50, takenBack: 50 }]) {
+    const seen = slabWorld(t, slabBonus);
+    assert.equal((await runClawback()).statusCode, 200);
+    assert.equal(seen.users[SMALL].clawbackDue, 0);
+    assert.deepEqual(noteTo(seen, SMALL), []);
+    t.mock.restoreAll();
+    t.mock.timers.reset();
+  }
+});
+
+test('a failure while taking the extra back does not fail the clawback', async (t) => {
+  slabWorld(t, { payout: CARD, month: '2026-09', extra: 50, takenBack: 0 });
+  t.mock.method(mongoose.connection, 'transaction', async () => { throw new Error('no DB'); });
+  t.mock.method(console, 'error', () => {});
+  assert.equal((await runClawback()).statusCode, 200);
 });

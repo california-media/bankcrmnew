@@ -131,14 +131,14 @@ exports.setOnLead = async (req, res) => {
       const statusLabel = employeeStatusId
         ? (lead.employeeStatus?.label || String(employeeStatusId))
         : 'cleared';
+      const data = { type: 'employee_status_updated', title: 'Status Updated', lead: lead._id };
+      const what = `${lead.customerName} — ${statusLabel}`;
+      const agentId = String(lead.agent?._id || lead.agent);
+      // Agents work with MySilah: never tell them which agency (or who) changed the lead.
+      await createAndEmit([agentId], { ...data, body: what }, req.user._id);
       await createAndEmit(
-        [...adminIds, String(lead.agency?._id || lead.agency), String(lead.agent?._id || lead.agent)],
-        {
-          type: 'employee_status_updated',
-          title: 'Status Updated',
-          body: `${lead.customerName} — ${statusLabel} by ${req.user.role === 'employee' ? 'Staff' : (req.user.name || req.user.email)}`,
-          lead: lead._id,
-        },
+        [...adminIds, String(lead.agency?._id || lead.agency)].filter((id) => id !== agentId),
+        { ...data, body: `${what} by ${req.user.role === 'employee' ? 'Staff' : (req.user.name || req.user.email)}` },
         req.user._id,
       );
     } catch (_) {}

@@ -1,12 +1,17 @@
 const router = require('express').Router();
 const ctrl = require('../controllers/lead.controller');
-const { protect, requireRole, allowEmployeeTypes } = require('../middleware/auth.middleware');
+const customerLinkCtrl = require('../controllers/customerLink.controller');
+const { protect, requireRole, requireSuperAdmin, allowEmployeeTypes } = require('../middleware/auth.middleware');
 const upload = require('../middleware/upload.middleware');
 
 router.use(protect);
 
 // Agent
 router.post('/', requireRole('agent', 'agency'), ctrl.create);
+// Customer links: for a product on the referral form the customer submits the prefilled form, not the agent.
+router.post('/customer-links', requireRole('agent'), customerLinkCtrl.create);
+router.get('/customer-links', requireRole('agent'), customerLinkCtrl.listMine);
+router.post('/customer-links/:id/renew', requireRole('agent'), customerLinkCtrl.renew);
 router.get('/mine', requireRole('agent'), ctrl.listMine);
 router.get('/stats', requireRole('agent'), ctrl.stats);
 router.get('/leaderboard', requireRole('agent'), ctrl.leaderboard);
@@ -46,6 +51,8 @@ router.patch('/:id/undo-rejection', requireRole('admin', 'agency'), ctrl.undoRej
 // Agency owner only (not Coordinator / Account Access): the bank took the card's commission back
 router.post('/:id/clawback', requireRole('agency'), require('../controllers/clawback.controller').clawback);
 router.patch('/:id/loan-amount', requireRole('agency', 'employee', 'admin'), ctrl.updateLoanAmount);
+// Small agency lead with a wrong amount: take the agency's amounts of today
+router.patch('/:id/apply-agency-rate', requireSuperAdmin, ctrl.applyAgencyRate);
 router.patch('/:id/product', requireRole('agency', 'employee', 'admin'), ctrl.updateProduct);
 router.patch('/:id/cpv', requireRole('agency', 'employee', 'admin'), ctrl.updateCpv);
 router.patch('/:id/activate', requireRole('agency', 'employee', 'admin'), ctrl.updateActivate);

@@ -65,7 +65,7 @@ const planClawback = (lead, { clawingAgencyId, invoicePaid = false }) => {
   if (agentId) {
     if (lead.commissionStatus === 'paid') {
       agent.holdCancelled = lead.holdReleased ? 0 : Math.min(money(lead.holdAmount), commission);
-      agent.debt = commission - agent.holdCancelled;
+      agent.debt = money(commission - agent.holdCancelled - money(lead.commissionTakenBack));
     } else if (lead.commissionStatus !== 'clawed_back') {
       agent.lost = commission;
     }
@@ -74,7 +74,8 @@ const planClawback = (lead, { clawingAgencyId, invoicePaid = false }) => {
   const unpaid = !invoicePaid && (!lead.agencyPaymentStatus || lead.agencyPaymentStatus === 'pending');
 
   const recipientId = idOf(lead.agencyOverrideAgency);
-  const overrideAmount = money(lead.agencyOverrideAmount);
+  // A paid share, less what was already taken back since (services/leadMoney.service).
+  const overrideAmount = money(money(lead.agencyOverrideAmount) - (lead.agencyOverrideStatus === 'paid' ? money(lead.agencyOverrideTakenBack) : 0));
   const override = { userId: recipientId, lost: 0, debt: 0 };
   // Override already paid to the clawing agency itself: netted against its
   // refund; what the refund cannot cover (unpaid lead, override > gross) is debt.
@@ -260,6 +261,7 @@ module.exports = {
   AWAITING_CONFIRMATION_MESSAGE,
   PERIOD_ENDED_MESSAGE,
   NOT_ENOUGH_IN_WALLET,
+  isSaveMiss,
   isClawedBack,
   clawbackPeriodDays,
   latestApprovalAt,

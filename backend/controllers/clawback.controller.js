@@ -9,6 +9,7 @@ const {
   clawbackWindow, planClawback, isClawedBack, AWAITING_CONFIRMATION_MESSAGE,
   paidInvoiceLeadIds, creditWallet, takeFromWallet,
 } = require('../services/clawback.service');
+const { takeBackSlabExtra } = require('../services/slabBonus.service');
 const { POPULATE_FIELDS, leadLinkFor } = require('./lead.controller');
 const { removeClawedBackLead } = require('./invoice.controller');
 const { resolveAgencyId } = require('../middleware/auth.middleware');
@@ -160,6 +161,16 @@ exports.clawback = async (req, res) => {
         await User.updateOne({ _id: override.userId }, { $inc: { clawbackDue: overrideStillOwes } });
       }
     }
+    // Its extra in a monthly bonus that was already paid. A failure here is no
+    // failed clawback: opening the bonus list takes back what is still missing.
+    let slabExtra = 0;
+    if (claimed.smallAgency) {
+      try {
+        slabExtra = await takeBackSlabExtra(claimed._id);
+      } catch (err) {
+        console.error(`[clawback] slab extra of lead ${claimed._id} not taken back yet:`, err);
+      }
+    }
     // The refund is a wallet credit: what the agency already owed is repaid first
     // (refunded.repaid, recorded as agencyRefundToDebt).
     const refunded = agency.refund > 0 ? await creditWallet(req.user._id, agency.refund) : { repaid: 0, added: 0 };
@@ -213,6 +224,12 @@ exports.clawback = async (req, res) => {
         note.body = `Reward of AED ${claimed.agencyOverrideAmount} for ${customerName} was clawed back — ${walletDebtText(override.debt, overrideFromWallet)}. ${reason}`;
       }
       await notify([override.userId], note, req.user._id);
+    }
+    if (slabExtra > 0) {
+      const note = rewardNote(slabExtra, String(claimed.smallAgency));
+      note.title = 'Monthly Bonus Clawed Back';
+      note.body = `AED ${slabExtra} of a monthly bonus for ${customerName} was clawed back. ${reason}`;
+      await notify([claimed.smallAgency], note, req.user._id);
     }
     // What the agency itself still owes: its own reward (its own lead) or the
     // override it was paid, past what its refund covered. The notes above skip
@@ -289,7 +306,12 @@ exports.clawback = async (req, res) => {
 };
 
 const amount = (n) => Number(n) || 0;
-const named = (u) => (u ? { _id: u._id, name: u.name } : null);
+const NAMES = 'name companyName isSuperAgent isSmallAgency';
+// A small agency is shown by its company.
+const named = (u) => (u ? {
+  _id: u._id, name: u.name,
+  ...(u.isSuperAgent ? { companyName: u.companyName, isSuperAgent: true, isSmallAgency: !!u.isSmallAgency } : {}),
+} : null);
 const leadRef = (l) => (l ? { _id: l._id, leadNumber: l.leadNumber, customerName: l.customerName } : null);
 const refId = (x) => (x ? String(x._id || x) : null);
 // The clawing agency's own money on the record (fine for D17). A record written
@@ -351,8 +373,8 @@ exports.list = async (req, res) => {
       .sort({ createdAt: -1 })
       .populate('lead', 'leadNumber customerName')
       .populate('agency', 'name')
-      .populate('agent', 'name')
-      .populate('overrideRecipient', 'name')
+      .populate('agent', NAMES)
+      .populate('overrideRecipient', NAMES)
       .lean();
 
     if (isAgency) {

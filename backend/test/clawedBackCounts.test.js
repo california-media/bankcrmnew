@@ -272,7 +272,7 @@ test('admin getAgent: approved count skips a clawed-back lead but total keeps it
   assert.match(calls.find((c) => c[0] === 'select')[1], /\bclawedBackAt\b/);
 });
 
-test('admin agent list: approved $cond excludes clawed-back leads', async (t) => {
+test('admin agent list: approved counts disbursed leads too, without clawed-back ones', async (t) => {
   t.mock.method(User, 'find', () => chainOf([]));
   t.mock.method(User, 'aggregate', async () => []);
   let pipeline;
@@ -281,7 +281,7 @@ test('admin agent list: approved $cond excludes clawed-back leads', async (t) =>
   await adminCtrl.listAgents({ user: { role: 'admin' } }, res);
   assert.equal(res.statusCode, 200, res.body?.message);
   const cond = pipeline.find((s) => s.$group).$group.approved.$sum.$cond[0];
-  assert.deepEqual(cond, { $and: [{ $eq: ['$status', 'approved'] }, { $not: ['$clawedBackAt'] }] });
+  assert.deepEqual(cond, { $and: [{ $in: ['$status', ['approved', 'disbursed']] }, { $not: ['$clawedBackAt'] }] });
 });
 
 /* ── super agent ──────────────────────────────────────────────────── */

@@ -283,20 +283,21 @@ const PARTNER_WELCOME_ASSETS = path.join(__dirname, '..', 'assets', 'partner-wel
 
 const LOGO_ATTACHMENT = { filename: 'mysilah.png', path: path.join(PARTNER_WELCOME_ASSETS, 'logo.png'), cid: 'logo' };
 
-// Welcome email for a new agent / super agent. Sends the admin-designed email
+// Welcome email for a new agent / super agent / small agency. Sends the admin-designed email
 // (Email Settings → Welcome Email) when it's switched on, otherwise the
 // built-in design with their first name and referral code.
 const sendPartnerWelcomeEmail = async ({ to, user }) => {
   const t = await getMailer();
   const appUrl = process.env.CLIENT_URL || 'http://localhost:5173';
   const values = welcomeFieldValues(user, appUrl);
+  const partner = { name: values.name, code: values.referral_code, appUrl, smallAgency: !!user.isSmallAgency, joinCode: values.super_agent_code };
   const template = await WelcomeEmailTemplate.getSingleton();
   const msg = template.enabled
-    ? { ...customWelcomeEmail(template, values, appUrl), attachments: [LOGO_ATTACHMENT, ...welcomeAttachments(template.attachments)] }
+    ? { ...customWelcomeEmail(template, values, appUrl, partner.smallAgency), attachments: [LOGO_ATTACHMENT, ...welcomeAttachments(template.attachments)] }
     : {
-      subject: partnerWelcomeSubject({ name: values.name }),
-      html: partnerWelcomeHtml({ name: values.name, code: values.referral_code, appUrl }),
-      text: partnerWelcomeText({ name: values.name, code: values.referral_code, appUrl }),
+      subject: partnerWelcomeSubject(partner),
+      html: partnerWelcomeHtml(partner),
+      text: partnerWelcomeText(partner),
       attachments: [
         LOGO_ATTACHMENT,
         { filename: 'voucher-qr.png', path: path.join(PARTNER_WELCOME_ASSETS, 'qr.png'), cid: 'qr' },

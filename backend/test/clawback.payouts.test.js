@@ -197,7 +197,7 @@ test('markCommissionPaid: commission 500, due 400 → agent gets 100, 400 repays
   assert.deepEqual(entries(lead), [{ amount: 100, clawbackDeducted: 400 }]);
   assert.equal(lead.commissionStatus, 'paid');
   assert.equal(dues[AGENT], 0);
-  assert.deepEqual(seen.saves[0].where, { clawedBackAt: null, commissionStatus: 'payable' });
+  assert.deepEqual(seen.saves[0].where, { clawedBackAt: null, commissionStatus: 'payable', commission: 500 });
   assert.equal(seen.notifications.length, 1);
   assert.equal(seen.notifications[0].body, 'Claire — AED 100 commission paid · AED 400 clawback recovered');
   assert.ok(seen.notifications[0].body.endsWith(' · AED 400 clawback recovered'));
@@ -361,6 +361,15 @@ test('bulkMarkReceived: "Commission Ready" and payable only for the leads this c
   ].sort());
 });
 
+test('bulkMarkReceived: a lead without an agent amount sends no "Commission Ready"', async (t) => {
+  const seen = stubWorld(t, {});
+  t.mock.method(Lead, 'updateMany', async () => ({ matchedCount: 1, modifiedCount: 1 }));
+  t.mock.method(Lead, 'find', () => query([{ _id: LEAD_1, customerName: 'Claire', agency: AGENCY, agent: AGENT, commission: 0 }]));
+  const res = await run(ctrl.bulkMarkReceived, { body: { leadIds: [LEAD_1] } });
+  assert.deepEqual(res.body, { count: 1 });
+  assert.deepEqual(seen.notifications, []);
+});
+
 test('bulkMarkReceived: nothing was awaiting confirmation → nothing flipped, nobody notified', async (t) => {
   const seen = stubWorld(t, {});
   const updates = [];
@@ -385,7 +394,7 @@ test('releaseHold: hold 200, due 150 → 150 recorded as holdClawbackDeducted', 
   assert.equal(lead.holdReleased, true);
   assert.equal(lead.holdClawbackDeducted, 150);
   assert.equal(dues[AGENT], 0);
-  assert.deepEqual(seen.saves[0].where, { clawedBackAt: null, holdReleased: { $ne: true } });
+  assert.deepEqual(seen.saves[0].where, { clawedBackAt: null, holdReleased: { $ne: true }, holdAmount: 200, status: { $ne: 'rejected' } });
   assert.equal(seen.notifications[0].body, 'Claire — AED 50 hold released · AED 150 clawback recovered');
 });
 
@@ -408,8 +417,8 @@ test('bulkReleaseHolds: lead by lead, unclawed and unreleased only, records hold
   assert.deepEqual(res.body, { count: 2 });
   assert.equal(filter.clawedBackAt, null);
   assert.deepEqual(seen.saves.map((s) => [s.id, s.where]), [
-    [LEAD_1, { clawedBackAt: null, holdReleased: { $ne: true } }],
-    [LEAD_2, { clawedBackAt: null, holdReleased: { $ne: true } }],
+    [LEAD_1, { clawedBackAt: null, holdReleased: { $ne: true }, holdAmount: 200, status: { $ne: 'rejected' } }],
+    [LEAD_2, { clawedBackAt: null, holdReleased: { $ne: true }, holdAmount: 200, status: { $ne: 'rejected' } }],
   ]);
   assert.deepEqual(leads.map((l) => [l.holdReleased, l.holdClawbackDeducted]), [[true, 200], [true, 50]]);
   assert.deepEqual(seen.reads, [250, 50]);
@@ -433,7 +442,7 @@ test('markAgencyOverridePaid: override 50, due 80 → all 50 repays the debt', a
   assert.equal(lead.agencyOverrideStatus, 'paid');
   assert.equal(lead.agencyOverrideClawbackDeducted, 50);
   assert.equal(dues[SUPER], 30);
-  assert.deepEqual(seen.saves[0].where, { clawedBackAt: null, agencyOverrideStatus: 'pending' });
+  assert.deepEqual(seen.saves[0].where, { clawedBackAt: null, agencyOverrideStatus: 'pending', agencyOverrideAmount: 50 });
   assert.equal(seen.notifications[0].body, 'Claire — AED 0 referral bonus paid · AED 50 clawback recovered');
 });
 
@@ -496,8 +505,8 @@ test('payFromBucketAgent: the bucket pays the same net as today; the agent gets 
   assert.deepEqual(entries(leads[0]), [{ amount: 300, clawbackDeducted: 200 }]);
   assert.deepEqual(entries(leads[1]), [{ amount: 300, clawbackDeducted: 0 }]);
   assert.deepEqual(seen.saves.map((s) => s.where), [
-    { clawedBackAt: null, commissionStatus: 'payable' },
-    { clawedBackAt: null, commissionStatus: 'payable' },
+    { clawedBackAt: null, commissionStatus: 'payable', commission: 500 },
+    { clawedBackAt: null, commissionStatus: 'payable', commission: 300 },
   ]);
   assert.equal(dues[AGENT], 0);
   assert.equal(seen.notifications[0].body, '2 commission(s) paid — AED 600 total · AED 200 clawback recovered');
@@ -605,7 +614,7 @@ test('payFromBucketFull: the bucket pays the gross as today; the agent gets the 
   assert.equal(seen.agencyPayouts[0].bucketUsed, 800);
   assert.deepEqual(entries(leads[0]), [{ amount: 300, clawbackDeducted: 200 }]);
   assert.equal(leads[0].agencyPaymentStatus, 'received');
-  assert.deepEqual(seen.saves[0].where, { clawedBackAt: null, commissionStatus: { $in: ['pending', 'none'] }, agencyPaymentStatus: 'pending' });
+  assert.deepEqual(seen.saves[0].where, { clawedBackAt: null, commissionStatus: { $in: ['pending', 'none'] }, agencyPaymentStatus: 'pending', commission: 500 });
   assert.equal(dues[AGENT], 0);
 });
 
@@ -643,6 +652,29 @@ test('adminPayFromBucket: charges the bucket with $inc; a clawback refund that l
   assert.deepEqual(res.body, { count: 2, bucketBalance: 4500 });
   assert.equal(seen.agencyPayouts[0].bucketUsed, 1100);
   assert.equal(updates[0][1].agencyPaymentStatus, 'received');
+});
+
+test('adminPayFromBucket: a commission in % can have three decimals, the wallet never gets them', async (t) => {
+  const agency = User.hydrate({ _id: AGENCY, role: 'agency', email: 'a@example.com', name: 'A', bucketBalance: 5000 });
+  const seen = stubWorld(t, {}, { agency });
+  t.mock.method(Lead, 'find', async () => [leadDoc({ agencyPaymentStatus: 'pending', grossCommission: 1665.426 })]);
+  t.mock.method(Lead, 'updateMany', async () => ({ modifiedCount: 1 }));
+  const res = await run(ctrl.adminPayFromBucket, { body: { leadIds: [LEAD_1] } });
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.deepEqual(seen.bucketWrites.map((w) => w[1]), [{ $inc: { bucketBalance: -1665.43 } }]);
+  assert.deepEqual([seen.agencyPayouts[0].totalSelected, seen.agencyPayouts[0].bucketUsed], [1665.43, 1665.43]);
+});
+
+test('payFromBucketFull and payFromBucketAgent: the wallet pays in whole fils too', async (t) => {
+  for (const [name, left] of [['payFromBucketFull', -1665.43], ['payFromBucketAgent', -833.33]]) {
+    const agency = User.hydrate({ _id: AGENCY, role: 'agency', email: 'a@example.com', name: 'A', bucketBalance: 5000 });
+    const seen = stubWorld(t, {}, { agency });
+    t.mock.method(Lead, 'find', async () => [leadDoc({ productType: 'loan', status: 'disbursed', commissionStatus: 'pending', agencyPaymentStatus: 'pending', grossCommission: 1665.426, commission: 833.331, holdAmount: 0 })]);
+    const res = await run(ctrl[name], { body: { leadIds: [LEAD_1] } });
+    assert.equal(res.statusCode, 200, `${name} ${JSON.stringify(res.body)}`);
+    assert.deepEqual(seen.bucketWrites.map((w) => w[1]), [{ $inc: { bucketBalance: left } }], name);
+    t.mock.restoreAll();
+  }
 });
 
 test('submitPayout: the bucket moves by overage − bucket used with $inc; a clawback refund that lands meanwhile is kept', async (t) => {
@@ -689,6 +721,23 @@ test('submitPayout: the bucket check still uses the balance read (not enough →
   assert.equal(updateMany.mock.callCount(), 0);
 });
 
+test('submitPayout: a bill of 1,604.941 is paid with 1,604.94, and nothing is left over', async (t) => {
+  const agency = User.hydrate({ _id: AGENCY, role: 'agency', email: 'a@example.com', name: 'A', bucketBalance: 0 });
+  const seen = stubWorld(t, {}, { agency });
+  t.mock.method(Lead, 'find', async () => [leadDoc({ agencyPaymentStatus: 'pending', grossCommission: 1604.941 })]);
+  t.mock.method(Lead, 'updateMany', async () => ({ modifiedCount: 1 }));
+  const pay = async (amountPaid) => {
+    const res = fakeRes();
+    await agencyPayoutCtrl.submitPayout({ user: { _id: AGENCY, role: 'agency' }, body: { leadIds: [LEAD_1], amountPaid, bucketUsedAmount: 0 } }, res);
+    return res;
+  };
+  assert.equal((await pay(1604.93)).statusCode, 400);
+  const res = await pay(1604.94);
+  assert.equal(res.statusCode, 201, JSON.stringify(res.body));
+  assert.equal(seen.agencyPayouts[0].totalSelected, 1604.94);
+  assert.equal(seen.agencyPayouts[0].bucketAdded, 0);
+});
+
 // ── submitPayout and clawed-back leads ──────────────────────────────
 
 const agencyUser = { _id: AGENCY, role: 'agency' };
@@ -724,14 +773,14 @@ test('submitPayout: a lead clawed back between the read and the write is not mar
   t.mock.method(Lead, 'find', (f) => {
     if (f.agency) return query(leads);
     reread = f;
-    return query([{ _id: LEAD_2 }]); // clawed back meanwhile
+    return query([{ _id: LEAD_1 }]); // the other one was clawed back meanwhile
   });
   t.mock.method(Lead, 'updateMany', async () => ({ matchedCount: 1, modifiedCount: 1 }));
   const res = fakeRes();
   await agencyPayoutCtrl.submitPayout({ user: agencyUser, body: { leadIds: [LEAD_1, LEAD_2], amountPaid: 1600, bucketUsedAmount: 0 } }, res);
   assert.equal(res.statusCode, 201, JSON.stringify(res.body));
-  assert.deepEqual(reread.clawedBackAt, { $ne: null });
   const payout = seen.agencyPayouts[0];
+  assert.equal(String(reread.agencyPayout), String(payout._id), 'asks which leads this payment marked');
   assert.deepEqual(payout.leads.map(String), [LEAD_1]);
   assert.equal(payout.totalSelected, 800);
   assert.equal(payout.bucketAdded, 800);
@@ -740,7 +789,7 @@ test('submitPayout: a lead clawed back between the read and the write is not mar
 
 test('submitPayout: every selected lead clawed back meanwhile → 400, no bucket move, no payout record', async (t) => {
   const seen = stubWorld(t, {}, { agency: bucketAgency() });
-  t.mock.method(Lead, 'find', (f) => query(f.agency ? [leadDoc({ agencyPaymentStatus: 'pending' })] : [{ _id: LEAD_1 }]));
+  t.mock.method(Lead, 'find', (f) => query(f.agency ? [leadDoc({ agencyPaymentStatus: 'pending' })] : []));
   t.mock.method(Lead, 'updateMany', async () => ({ matchedCount: 0, modifiedCount: 0 }));
   const res = fakeRes();
   await agencyPayoutCtrl.submitPayout({ user: agencyUser, body: { leadIds: [LEAD_1], amountPaid: 800, bucketUsedAmount: 0 } }, res);
@@ -783,13 +832,13 @@ test('adminPayFromBucket: a lead clawed back between the read and the write is n
   t.mock.method(Lead, 'find', (f) => {
     if (f.agencyPaymentStatus) return Promise.resolve(pendingLeads());
     reread = f;
-    return query([{ _id: LEAD_2 }]); // clawed back meanwhile
+    return query([{ _id: LEAD_1 }]); // the other one was clawed back meanwhile
   });
   const updates = [];
   t.mock.method(Lead, 'updateMany', async (f, u) => { updates.push([f, u]); return { matchedCount: 1, modifiedCount: 1 }; });
   const res = await run(ctrl.adminPayFromBucket, { body: { leadIds: [LEAD_1, LEAD_2] } });
   assert.equal(res.statusCode, 200, JSON.stringify(res.body));
-  assert.deepEqual(reread.clawedBackAt, { $ne: null });
+  assert.equal(String(reread.agencyPayout), String(seen.agencyPayouts[0]._id), 'asks which leads this payment marked');
   assert.deepEqual(res.body, { count: 1, bucketBalance: 4200 });
   assert.deepEqual(seen.bucketWrites.map((w) => w[1]), [
     { $inc: { bucketBalance: -1100 } },
@@ -807,7 +856,7 @@ test('adminPayFromBucket: a lead clawed back between the read and the write is n
 
 test('adminPayFromBucket: every selected lead clawed back meanwhile → 400, nothing moves', async (t) => {
   const seen = stubWorld(t, {}, { agency: bucketAgency() });
-  t.mock.method(Lead, 'find', (f) => (f.agencyPaymentStatus ? Promise.resolve(pendingLeads()) : query([{ _id: LEAD_1 }, { _id: LEAD_2 }])));
+  t.mock.method(Lead, 'find', (f) => (f.agencyPaymentStatus ? Promise.resolve(pendingLeads()) : query([])));
   const updates = [];
   t.mock.method(Lead, 'updateMany', async (f, u) => { updates.push([f, u]); return { matchedCount: 0, modifiedCount: 0 }; });
   const res = await run(ctrl.adminPayFromBucket, { body: { leadIds: [LEAD_1, LEAD_2] } });
@@ -932,4 +981,62 @@ test('Commission Paid / Hold Released / Referral Bonus Paid to an agency (its ow
     assert.equal(res.statusCode, 200, `${handler}: ${JSON.stringify(res.body)}`);
     assert.deepEqual(seen.notifications.map((n) => [String(n.recipient), n.title]), [[AGENCY, title]], handler);
   }
+});
+
+// ── The same bill paid twice at the same moment ──────────────────────
+// A double click, or the agency and admin at once: both requests read the lead
+// as unpaid. Only the one that marks it may charge the wallet.
+
+// One lead in a small "database"; updateMany applies only what MongoDB would match.
+function oneUnpaidLead(t, inDb = { agencyPaymentStatus: 'pending', agencyPayout: null }) {
+  const same = (a, b) => String(a ?? null) === String(b ?? null);
+  t.mock.method(Lead, 'updateMany', async (f, u) => {
+    const matches = !f.$or || f.$or.some((o) => same(o.agencyPaymentStatus, inDb.agencyPaymentStatus) && same(o.agencyPayout, inDb.agencyPayout));
+    if (matches) Object.assign(inDb, u);
+    return { matchedCount: matches ? 1 : 0, modifiedCount: matches ? 1 : 0 };
+  });
+  t.mock.method(Lead, 'find', (f) => {
+    if (f.agencyPayout) return query(same(f.agencyPayout, inDb.agencyPayout) ? [{ _id: LEAD_1 }] : []);
+    return query([leadDoc({ status: 'disbursed', commissionStatus: 'pending', ...inDb })]);
+  });
+  return inDb;
+}
+const payFromWallet = async () => {
+  const res = fakeRes();
+  await agencyPayoutCtrl.submitPayout({ user: agencyUser, body: { leadIds: [LEAD_1], amountPaid: 0, bucketUsedAmount: 800 } }, res);
+  return res;
+};
+
+test('submitPayout: the same lead paid from the wallet twice at once → charged once, one payout record', async (t) => {
+  const seen = stubWorld(t, {}, { agency: bucketAgency() });
+  oneUnpaidLead(t);
+  const answers = await Promise.all([payFromWallet(), payFromWallet()]);
+  assert.deepEqual(answers.map((r) => r.statusCode).sort(), [201, 400]);
+  assert.match(answers.find((r) => r.statusCode === 400).body.message, /paid or clawed back meanwhile/);
+  assert.equal(seen.bucketInDb, 5000 - 800);
+  assert.equal(seen.agencyPayouts.length, 1);
+});
+
+test('submitPayout: the same transfer sent twice at once → one payout record, no overage into the wallet', async (t) => {
+  const seen = stubWorld(t, {}, { agency: bucketAgency() });
+  oneUnpaidLead(t, { agencyPaymentStatus: 'agency_paid', agencyPayout: null });
+  const send = async () => {
+    const res = fakeRes();
+    await agencyPayoutCtrl.submitPayout({ user: agencyUser, body: { leadIds: [LEAD_1], amountPaid: 800 } }, res);
+    return res;
+  };
+  const answers = await Promise.all([send(), send()]);
+  assert.deepEqual(answers.map((r) => r.statusCode).sort(), [201, 400]);
+  assert.equal(seen.bucketInDb, 5000);
+  assert.equal(seen.agencyPayouts.length, 1);
+});
+
+test('adminPayFromBucket: the same lead paid twice at once → charged once, one payout record', async (t) => {
+  const seen = stubWorld(t, {}, { agency: bucketAgency() });
+  oneUnpaidLead(t);
+  const pay = () => run(ctrl.adminPayFromBucket, { body: { leadIds: [LEAD_1] } });
+  const answers = await Promise.all([pay(), pay()]);
+  assert.deepEqual(answers.map((r) => r.statusCode).sort(), [200, 400]);
+  assert.equal(seen.bucketInDb, 5000 - 800);
+  assert.equal(seen.agencyPayouts.length, 1);
 });

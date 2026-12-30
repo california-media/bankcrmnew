@@ -6,6 +6,7 @@ router.use(protect, requireRole('admin'));
 
 router.get('/agents', ctrl.listAgents);
 router.get('/super-agents', ctrl.listSuperAgents);
+router.get('/small-agencies', ctrl.listSmallAgencies);
 router.get('/agents/:id', ctrl.getAgent);
 router.get('/overview', ctrl.overview);
 router.post('/agents', ctrl.createAgent);
@@ -23,6 +24,7 @@ router.delete('/blog-editors/:id', ctrl.deleteBlogEditor);
 router.get('/agencies/pending', ctrl.listPendingAgencies);
 router.patch('/agencies/:id/approve', ctrl.approveAgency);
 router.patch('/agencies/:id/reject', ctrl.rejectAgency);
+router.patch('/agencies/:id/partner-type', ctrl.setPartnerType);
 
 router.post('/admins', ctrl.createAdminUser);
 router.get('/admins', ctrl.listAdminUsers);

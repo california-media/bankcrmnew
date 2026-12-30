@@ -3,6 +3,8 @@ const User = require('../models/User');
 const { resolveAgencyId } = require('../middleware/auth.middleware');
 const { notifyWebsiteProductsChanged } = require('../utils/publicCardCache');
 const productImageHandlers = require('../utils/productImage');
+const { withLevelIds } = require('../utils/productLevels');
+const { overlayProducts } = require('../services/smallAgency.service');
 
 const POPULATE = [
   { path: 'bank', select: 'name code isActive logo' },
@@ -27,7 +29,7 @@ exports.list = async (req, res) => {
       ];
     }
     const accounts = await AccountProduct.find(filter).populate(POPULATE).sort({ name: 1 });
-    res.json(accounts);
+    res.json(await overlayProducts(accounts, 'account', req.user));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -52,7 +54,7 @@ exports.create = async (req, res) => {
     const account = await AccountProduct.create({
       name, accountCategory, bank, agency: agency || undefined,
       assignedAgencies: assignedAgencies || [],
-      commissionBrackets: commissionBrackets || [],
+      commissionBrackets: withLevelIds(commissionBrackets || []),
       benefits: benefits || '', feesEligibility: feesEligibility || '',
       isActive, agentVisible, sendConsent, websiteVisible,
       minBalance, monthlyFee, interestRate, rateMin, rateMax, keyNotes, tags: tags || [],
@@ -86,7 +88,10 @@ exports.update = async (req, res) => {
       update.agency = agency;
     }
     if (assignedAgencies !== undefined) update.assignedAgencies = assignedAgencies;
-    if (commissionBrackets !== undefined) update.commissionBrackets = commissionBrackets;
+    if (commissionBrackets !== undefined) {
+      const before = await AccountProduct.findById(req.params.id).select('commissionBrackets').lean();
+      update.commissionBrackets = withLevelIds(commissionBrackets, before?.commissionBrackets);
+    }
     if (isActive !== undefined) update.isActive = isActive;
     if (agentVisible !== undefined) update.agentVisible = agentVisible;
     if (sendConsent !== undefined) update.sendConsent = sendConsent;

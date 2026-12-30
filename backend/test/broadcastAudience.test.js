@@ -57,6 +57,12 @@ test('buildAgentFilter: no filters = every active agent', () => {
 test('buildAgentFilter: agencies, super agent, bank, UAE PASS, nationality, clawback', () => {
   assert.deepEqual(aud.buildAgentFilter(agentOpts({ agencyIds: [AGENCY_1] })).agency, { $in: [AGENCY_1] });
   assert.equal(aud.buildAgentFilter(agentOpts({ superAgent: 'only' })).isSuperAgent, true);
+  // A small agency is stored as a super agent too, but each choice picks only its own kind
+  assert.deepEqual(aud.buildAgentFilter(agentOpts({ superAgent: 'only' })).isSmallAgency, { $ne: true });
+  const small = aud.buildAgentFilter(agentOpts({ superAgent: 'small_agency' }));
+  assert.equal(small.isSmallAgency, true);
+  assert.equal(small.isSuperAgent, true);
+  assert.equal(aud.buildAgentFilter(agentOpts()).isSmallAgency, undefined);
   assert.equal(aud.buildAgentFilter(agentOpts({ superAgent: 'under', superAgentId: SUPER })).superAgent, SUPER);
   assert.deepEqual(aud.buildAgentFilter(agentOpts({ superAgent: 'under' })).superAgent, { $ne: null });
   assert.equal(aud.buildAgentFilter(agentOpts({ superAgent: 'any', superAgentId: SUPER })).superAgent, undefined);

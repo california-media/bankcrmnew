@@ -33,6 +33,7 @@ const chainOf = (result, calls = []) => {
 test('myLedger adds clawbackDue and the newest-first clawbacks rows', async (t) => {
   t.mock.method(commissionService, 'getAgentLedger', async () => ({ totals: { paid: 10 } }));
   t.mock.method(commissionService, 'getMonthlyBonus', async () => 0);
+  t.mock.method(Lead, 'find', () => chainOf([]));
   t.mock.method(User, 'findById', () => chainOf({ _id: AGENT, clawbackDue: 400 }));
   const cbCalls = [];
   let cbFilter;
@@ -41,6 +42,7 @@ test('myLedger adds clawbackDue and the newest-first clawbacks rows', async (t) 
     return chainOf([{
       _id: 'c1',
       lead: { _id: 'l1', leadNumber: 'LD-1', customerName: 'Claire Aceberos' },
+      agent: AGENT,
       agentDebt: 400,
       agentLost: 0,
       reason: 'Customer closed the card',
@@ -52,7 +54,7 @@ test('myLedger adds clawbackDue and the newest-first clawbacks rows', async (t) 
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.totals.paid, 10);
   assert.equal(res.body.clawbackDue, 400);
-  assert.deepEqual(cbFilter, { agent: AGENT });
+  assert.deepEqual(cbFilter, { $or: [{ agent: AGENT }, { overrideRecipient: AGENT }] });
   assert.deepEqual(cbCalls.find((c) => c[0] === 'sort').slice(1), [{ createdAt: -1 }]);
   assert.deepEqual(cbCalls.find((c) => c[0] === 'populate').slice(1), ['lead', 'leadNumber customerName']);
   assert.deepEqual(res.body.clawbacks, [{
@@ -68,10 +70,11 @@ test('myLedger adds clawbackDue and the newest-first clawbacks rows', async (t) 
 test('myLedger: amount is debt plus lost plus the cancelled hold; clawbackDue defaults to 0; deleted lead is tolerated', async (t) => {
   t.mock.method(commissionService, 'getAgentLedger', async () => ({}));
   t.mock.method(commissionService, 'getMonthlyBonus', async () => 0);
+  t.mock.method(Lead, 'find', () => chainOf([]));
   t.mock.method(User, 'findById', () => chainOf({ _id: AGENT }));
   t.mock.method(Clawback, 'find', () => chainOf([
-    { _id: 'c2', lead: null, agentDebt: 150, agentLost: 250, reason: 'r', createdAt: new Date() },
-    { _id: 'c3', lead: null, agentDebt: 300, agentLost: 0, agentHoldCancelled: 100, reason: 'r', createdAt: new Date() },
+    { _id: 'c2', lead: null, agent: AGENT, agentDebt: 150, agentLost: 250, reason: 'r', createdAt: new Date() },
+    { _id: 'c3', lead: null, agent: AGENT, agentDebt: 300, agentLost: 0, agentHoldCancelled: 100, reason: 'r', createdAt: new Date() },
   ]));
   const res = fakeRes();
   await leadCtrl.myLedger({ user: { _id: AGENT, role: 'agent' } }, res);
@@ -84,13 +87,66 @@ test('myLedger: amount is debt plus lost plus the cancelled hold; clawbackDue de
 test('myLedger: a reward that was all on hold shows the held amount, not AED 0', async (t) => {
   t.mock.method(commissionService, 'getAgentLedger', async () => ({}));
   t.mock.method(commissionService, 'getMonthlyBonus', async () => 0);
+  t.mock.method(Lead, 'find', () => chainOf([]));
   t.mock.method(User, 'findById', () => chainOf({ _id: AGENT, clawbackDue: 0 }));
   t.mock.method(Clawback, 'find', () => chainOf([
-    { _id: 'c4', lead: { _id: 'l4', leadNumber: 'LD-4', customerName: 'Held' }, agentDebt: 0, agentLost: 0, agentHoldCancelled: 400, reason: 'r', createdAt: new Date() },
+    { _id: 'c4', lead: { _id: 'l4', leadNumber: 'LD-4', customerName: 'Held' }, agent: AGENT, agentDebt: 0, agentLost: 0, agentHoldCancelled: 400, reason: 'r', createdAt: new Date() },
   ]));
   const res = fakeRes();
   await leadCtrl.myLedger({ user: { _id: AGENT, role: 'agent' } }, res);
   assert.equal(res.body.clawbacks[0].amount, 400);
+});
+
+test('myLedger: money taken back on a rejected or smaller lead is listed with the clawbacks, newest first', async (t) => {
+  t.mock.method(commissionService, 'getAgentLedger', async () => ({}));
+  t.mock.method(commissionService, 'getMonthlyBonus', async () => 0);
+  t.mock.method(Lead, 'find', () => chainOf([]));
+  t.mock.method(User, 'findById', () => chainOf({ _id: AGENT, clawbackDue: 1500 }));
+  t.mock.method(Clawback, 'find', () => chainOf([
+    { _id: 'c1', lead: { leadNumber: 'LD-1', customerName: 'Card' }, agent: AGENT, agentDebt: 400, reason: 'Card closed', createdAt: new Date('2026-12-10') },
+  ]));
+  let filter;
+  t.mock.method(Lead, 'find', (f) => {
+    filter = f;
+    return chainOf([
+      { _id: 'l2', leadNumber: 'LD-2', customerName: 'Own', status: 'rejected', agent: AGENT, smallAgency: AGENT, agencyOverrideAgency: null, commissionTakenBack: 1000, slabBonus: { takenBack: 100.5 },
+        statusHistory: [{ status: 'rejected', changedAt: new Date('2026-12-20') }], updatedAt: new Date('2026-12-28') },
+      // The agent's part is not this person's money.
+      { _id: 'l3', leadNumber: 'LD-3', customerName: 'Sub', status: 'approved', agent: SUPER, smallAgency: null, agencyOverrideAgency: AGENT, commissionTakenBack: 999, agencyOverrideTakenBack: 250,
+        statusHistory: [{ status: 'approved', changedAt: new Date('2026-12-01') }], updatedAt: new Date('2026-12-05') },
+      // A card of a paid slab bonus, clawed back later.
+      { _id: 'l4', leadNumber: 'LD-4', customerName: 'Slab', status: 'disbursed', agent: SUPER, smallAgency: AGENT, agencyOverrideAgency: null, slabBonus: { takenBack: 100 },
+        clawedBackAt: new Date('2026-12-15'), statusHistory: [], updatedAt: new Date('2026-12-28') },
+    ]);
+  });
+  const res = fakeRes();
+  await leadCtrl.myLedger({ user: { _id: AGENT, role: 'agent' } }, res);
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.deepEqual(filter.$or, [
+    { agent: AGENT, commissionTakenBack: { $gt: 0 } },
+    { agencyOverrideAgency: AGENT, agencyOverrideTakenBack: { $gt: 0 } },
+    { smallAgency: AGENT, 'slabBonus.takenBack': { $gt: 0 } },
+  ]);
+  assert.deepEqual(res.body.clawbacks.map((c) => [c.leadNumber, c.customerName, c.amount, c.reason]), [
+    ['LD-2', 'Own', 1100.5, 'Lead rejected'],
+    ['LD-4', 'Slab', 100, 'Lead clawed back'],
+    ['LD-1', 'Card', 400, 'Card closed'],
+    ['LD-3', 'Sub', 250, 'Loan amount changed'],
+  ]);
+  assert.equal(new Set(res.body.clawbacks.map((c) => c._id)).size, 4);
+});
+
+test('partner earnings: what was taken back is shown and not counted as paid', async (t) => {
+  t.mock.method(Lead, 'find', () => chainOf([
+    { _id: 'a', status: 'approved', agencyOverrideStatus: 'paid', agencyOverrideAmount: 1000, agencyOverrideTakenBack: 400 },
+    { _id: 'b', status: 'rejected', agencyOverrideStatus: 'clawed_back', agencyOverrideAmount: 300, agencyOverrideTakenBack: 300 },
+    { _id: 'c', status: 'approved', agencyOverrideStatus: 'pending', agencyOverrideAmount: 50 },
+  ]));
+  t.mock.method(User, 'findById', () => chainOf({ _id: SUPER }));
+  const res = fakeRes();
+  await superCtrl.earnings({ user: { _id: SUPER, isSuperAgent: true } }, res);
+  assert.deepEqual([res.body.pending, res.body.paid, res.body.total], [50, 600, 650]);
+  assert.deepEqual(res.body.leads.map((l) => l.takenBack), [400, 300, 0]);
 });
 
 test('super agent earnings include their own clawbackDue', async (t) => {
@@ -101,6 +157,18 @@ test('super agent earnings include their own clawbackDue', async (t) => {
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.clawbackDue, 75);
   assert.equal(res.body.total, 0);
+});
+
+test('partner earnings: a lead not approved yet is not listed, also when its share is worked out already', async (t) => {
+  const row = (leadNumber, status, agencyOverrideStatus) => ({ _id: leadNumber, leadNumber, status, agencyOverrideStatus, agencyOverrideAmount: 20 });
+  t.mock.method(Lead, 'find', () => chainOf([
+    row('waiting', 'submitted', 'none'), row('draft', 'draft', 'none'), row('approved', 'approved', 'pending'), row('paid', 'disbursed', 'paid'), row('rejected', 'rejected', 'none'),
+    row('back-but-paid', 'submitted', 'paid')]));
+  t.mock.method(User, 'findById', () => chainOf({ _id: SUPER }));
+  const res = fakeRes();
+  await superCtrl.earnings({ user: { _id: SUPER, isSuperAgent: true } }, res);
+  assert.deepEqual(res.body.leads.map((l) => l._id), ['approved', 'paid', 'rejected', 'back-but-paid']);
+  assert.deepEqual([res.body.pending, res.body.paid], [20, 40]);
 });
 
 test('super agent earnings: clawbackDue defaults to 0', async (t) => {
@@ -117,8 +185,8 @@ test('admin listAll populates agent and agencyOverrideAgency with clawbackDue', 
   const res = fakeRes();
   await leadCtrl.listAll({ user: { role: 'admin' } }, res);
   const sel = (path) => calls.filter((c) => c[0] === 'populate' && c[1] === path).map((c) => c[2]);
-  assert.deepEqual(sel('agent'), ['name email clawbackDue']);
-  assert.deepEqual(sel('agencyOverrideAgency'), ['name email clawbackDue']);
+  assert.deepEqual(sel('agent'), ['name email companyName isSuperAgent isSmallAgency clawbackDue']);
+  assert.deepEqual(sel('agencyOverrideAgency'), ['name email companyName isSuperAgent isSmallAgency clawbackDue']);
   assert.deepEqual(sel('agency'), ['name email']);
 });
 
@@ -129,8 +197,8 @@ test('admin listHolds populates agent and agencyOverrideAgency with clawbackDue,
   await leadCtrl.listHolds({ user: { role: 'admin' } }, res);
   const spec = calls.find((c) => c[0] === 'populate')[1];
   const get = (p) => spec.find((s) => s.path === p);
-  assert.equal(get('agent').select, 'name email clawbackDue');
-  assert.equal(get('agencyOverrideAgency').select, 'name email clawbackDue');
+  assert.equal(get('agent').select, 'name email companyName isSuperAgent isSmallAgency clawbackDue');
+  assert.equal(get('agencyOverrideAgency').select, 'name email companyName isSuperAgent isSmallAgency clawbackDue');
   assert.equal(get('agency').select, 'name email');
   assert.equal(spec.length, leadCtrl.POPULATE_FIELDS.length);
   assert.equal(leadCtrl.POPULATE_FIELDS.find((s) => s.path === 'agent').select, 'name email');
@@ -305,4 +373,50 @@ test('Coordinator lead list: no clawback info', async (t) => {
   const res = fakeRes();
   await leadCtrl.listForAgency({ user: { _id: 'bbbbbbbbbbbbbbbbbbbbbbbb', role: 'employee', employeeType: 'coordinator', agency: AGENCY } }, res);
   assert.equal(res.body[0].clawback, undefined);
+});
+
+test("myLedger: a partner sees the share it lost on a clawed-back card of its agent, and only its own part", async (t) => {
+  t.mock.method(commissionService, 'getAgentLedger', async () => ({}));
+  t.mock.method(commissionService, 'getMonthlyBonus', async () => 0);
+  t.mock.method(Lead, 'find', () => chainOf([]));
+  t.mock.method(User, 'findById', () => chainOf({ _id: SUPER, clawbackDue: 490 }));
+  let filter;
+  t.mock.method(Clawback, 'find', (f) => {
+    filter = f;
+    return chainOf([
+      { _id: 'c1', lead: { leadNumber: 'LD-1', customerName: 'Paid share' }, agent: AGENT, agentDebt: 120, overrideRecipient: SUPER, overrideDebt: 490, reason: 'Card closed', createdAt: new Date('2026-12-12') },
+      { _id: 'c2', lead: { leadNumber: 'LD-2', customerName: 'Open share' }, agent: AGENT, agentLost: 60, overrideRecipient: SUPER, overrideLost: 40, reason: 'r', createdAt: new Date('2026-12-11') },
+      { _id: 'c3', lead: { leadNumber: 'LD-3', customerName: 'Own lead' }, agent: SUPER, agentDebt: 700, overrideRecipient: null, reason: 'r', createdAt: new Date('2026-12-10') },
+      { _id: 'c4', lead: { leadNumber: 'LD-4', customerName: 'No share' }, agent: AGENT, agentDebt: 50, overrideRecipient: SUPER, reason: 'r', createdAt: new Date('2026-12-09') },
+    ]);
+  });
+  const res = fakeRes();
+  await leadCtrl.myLedger({ user: { _id: SUPER, role: 'agent' } }, res);
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.deepEqual(filter, { $or: [{ agent: SUPER }, { overrideRecipient: SUPER }] });
+  assert.deepEqual(res.body.clawbacks.map((c) => [c.leadNumber, c.amount, c.reason]), [['LD-1', 490, 'Card closed'], ['LD-2', 40, 'r'], ['LD-3', 700, 'r']]);
+});
+
+test("the list of a partner's agents' leads has the consent label, so a refused client does not look like a new lead", async (t) => {
+  const calls = [];
+  const lead = { _id: 'a', customerName: 'Sara', status: 'submitted', consentStatus: { _id: 'c', label: 'Consent Rejected', color: 'red' } };
+  t.mock.method(Lead, 'find', () => chainOf([lead], calls));
+  const res = fakeRes();
+  await superCtrl.subAgentLeads({ user: { _id: SUPER, isSuperAgent: true } }, res);
+  assert.ok(calls.some(([method, field, select]) => method === 'populate' && field === 'consentStatus' && /label/.test(select)));
+  assert.equal(res.body[0].consentStatus.label, 'Consent Rejected');
+});
+
+test('partner earnings: a share that repaid a debt says how much of it did', async (t) => {
+  const calls = [];
+  t.mock.method(Lead, 'find', () => chainOf([
+    { _id: 'a', status: 'disbursed', agencyOverrideStatus: 'paid', agencyOverrideAmount: 1000, agencyOverrideClawbackDeducted: 600 },
+    { _id: 'b', status: 'disbursed', agencyOverrideStatus: 'paid', agencyOverrideAmount: 50 },
+  ], calls));
+  t.mock.method(User, 'findById', () => chainOf({ _id: SUPER }));
+  const res = fakeRes();
+  await superCtrl.earnings({ user: { _id: SUPER, isSuperAgent: true } }, res);
+  assert.ok(calls.some(([m, fields]) => m === 'select' && /agencyOverrideClawbackDeducted/.test(fields)));
+  assert.deepEqual(res.body.leads.map((l) => [l.amount, l.clawbackDeducted]), [[1000, 600], [50, 0]]);
+  assert.equal(res.body.paid, 1050, 'the debt itself is a line of its own');
 });

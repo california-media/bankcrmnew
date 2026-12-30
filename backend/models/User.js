@@ -53,6 +53,13 @@ const userSchema = new mongoose.Schema(
     isSuperAgent: { type: Boolean, default: false },
     superAgentCode: { type: String, unique: true, sparse: true },
     superAgent: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    // Small Agency: a super agent that is a company with its own agreed amounts
+    // (SmallAgencyRate). Only ever true together with isSuperAgent.
+    isSmallAgency: { type: Boolean, default: false },
+    // Small agency: may set what its own agents get.
+    canSetAgentRates: { type: Boolean, default: false },
+    // Agent: its small agency was switched off; it comes back when that is switched on again.
+    returnToSmallAgency: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     // Referral Partner Clawback Policy acceptance (agents, super agents and
     // agencies — everyone who submits leads; shown on first lead submit). Version = hash of the policy text accepted; when
     // the super admin changes the text the hash differs and it's asked again.

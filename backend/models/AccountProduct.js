@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 
 const bracketSchema = new mongoose.Schema(
   {
+    level: { type: String }, // fixed id of this level, given by the server (utils/productLevels)
     minimumSalary: { type: Number, required: true, min: 0 },
     receivable: { type: Number, required: true, min: 0 },
     payable: { type: Number, required: true, min: 0 },

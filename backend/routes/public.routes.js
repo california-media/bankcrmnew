@@ -12,6 +12,10 @@ router.post('/invite-clicks', inviteCtrl.click);
 router.post('/invite-clicks/match', inviteCtrl.match);
 router.post('/ref/:code/draft', ctrl.draftReferral);
 router.post('/ref/:code/submit', ctrl.submitReferral);
+// A prefilled application an agent sent to one customer (the token in the link is the only way in).
+const customerLinkCtrl = require('../controllers/customerLink.controller');
+router.get('/customer-links/:token', customerLinkCtrl.open);
+router.post('/customer-links/:token/submit', customerLinkCtrl.submit);
 router.get('/track-status', ctrl.trackStatus);
 router.post('/apply', ctrl.submitWebApply);
 router.post('/loan-apply', ctrl.submitWebLoanApply);

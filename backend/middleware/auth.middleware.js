@@ -1,6 +1,17 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { canSignIn } = require('../utils/superAgent');
+const { hideMoneyFrom, canSeeRates } = require('../utils/agentMoneyFilter');
+
+// From here on every answer leaves out the money this person may not see: for an
+// agent MySilah's and its partner's, for staff without payments every amount, for
+// others the agreed amounts of small agencies.
+const filterAnswers = (res, user) => {
+  if (canSeeRates(user) || typeof res?.json !== 'function') return;
+  const hide = hideMoneyFrom(user);
+  const send = res.json.bind(res);
+  res.json = (body) => send(hide(body, user));
+};
 
 const protect = async (req, res, next) => {
   try {
@@ -13,6 +24,7 @@ const protect = async (req, res, next) => {
     if (!canSignIn(user)) return res.status(401).json({ message: 'Not authorized' });
 
     req.user = user;
+    filterAnswers(res, user);
     next();
   } catch (err) {
     return res.status(401).json({ message: 'Token invalid or expired' });
@@ -28,7 +40,10 @@ const optionalAuth = async (req, res, next) => {
     if (token) {
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
       const user = await User.findById(decoded.id).select('-password');
-      if (canSignIn(user)) req.user = user;
+      if (canSignIn(user)) {
+        req.user = user;
+        filterAnswers(res, user);
+      }
     }
   } catch (err) { /* invalid or expired token: treat as anonymous */ }
   next();
@@ -61,4 +76,8 @@ const allowEmployeeTypes = (...types) => (req, res, next) => {
 // stored on their account.
 const resolveAgencyId = (user) => (user.role === 'agency' ? user._id : user.agency);
 
-module.exports = { protect, optionalAuth, requireRole, requireSuperAdmin, allowEmployeeTypes, resolveAgencyId };
+// The agreed amounts of small agencies: super admin and finance admin.
+const requireRatesAdmin = (req, res, next) =>
+  (canSeeRates(req.user) ? next() : res.status(403).json({ message: 'Super Admin or Finance Admin only' }));
+
+module.exports = { requireRatesAdmin, protect, optionalAuth, requireRole, requireSuperAdmin, allowEmployeeTypes, resolveAgencyId };

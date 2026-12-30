@@ -6,6 +6,7 @@ const { createAndEmit, getAdminIds } = require('../utils/notify');
 const { getFilename } = require('../middleware/upload.middleware');
 const { resolveAgencyId } = require('../middleware/auth.middleware');
 const { creditWallet, clawbackDebtNote, NOT_ENOUGH_IN_WALLET } = require('../services/clawback.service');
+const { markLeadsPaid, toFils, NOTHING_PAID_MESSAGE } = require('../services/agencyPayment.service');
 
 const aed = (n) => `AED ${Number(n).toLocaleString()}`;
 
@@ -226,12 +227,14 @@ exports.submitPayout = async (req, res) => {
     if (leads.length !== leadIds.length)
       return res.status(400).json({ message: 'Some leads not found or already confirmed received' });
 
-    const totalSelected = leads.reduce((sum, l) => sum + (l.grossCommission || 0), 0);
+    // Money has two decimals, a commission in % can have more: the bill is rounded.
+    const billOf = (list) => toFils(list.reduce((sum, l) => sum + (l.grossCommission || 0), 0));
+    const totalSelected = billOf(leads);
 
     const agency = await User.findById(agencyId);
     const bucketAvailable = agency.bucketBalance || 0;
-    const bucketUsed = Math.max(0, Math.min(Number(bucketUsedAmount) || 0, bucketAvailable));
-    const effectiveTotal = Number(amountPaid) + bucketUsed;
+    const bucketUsed = Math.max(0, Math.min(toFils(Number(bucketUsedAmount) || 0), bucketAvailable));
+    const effectiveTotal = toFils(Number(amountPaid) + bucketUsed);
 
     if (effectiveTotal < totalSelected) {
       return res.status(400).json({
@@ -239,8 +242,9 @@ exports.submitPayout = async (req, res) => {
       });
     }
 
-    // Bucket-only payment → auto-mark received (no admin confirmation needed)
-    const isBucketOnly = Number(amountPaid) === 0 && bucketUsed >= totalSelected;
+    // Bucket-only payment → auto-mark received (no admin confirmation needed).
+    // It covers the bill: a smaller one was refused above.
+    const isBucketOnly = Number(amountPaid) === 0;
     const newStatus = isBucketOnly ? 'received' : 'agency_paid';
 
     // The bucket used goes out first, only while the wallet still holds it
@@ -253,37 +257,28 @@ exports.submitPayout = async (req, res) => {
     // Puts the bucket used back (a write failed / nothing was paid): its own money, a plain credit.
     const giveBack = () => (bucketUsed > 0 ? creditWallet(agencyId, bucketUsed, { repayDebt: false }) : null);
 
-    // Never marks a clawed-back lead paid (a clawback can land between the read and this write).
-    let marked;
+    // Only leads nobody paid or clawed back since they were read are marked. What
+    // was sent for the others goes to the bucket with the overage; none left →
+    // the bucket used goes back, nothing else is written.
+    let payment;
     try {
-      marked = await Lead.updateMany(
-        { _id: { $in: leadIds }, clawedBackAt: null },
-        {
-          agencyPaymentStatus: newStatus,
-          agencyPaymentNote: receiptNote || undefined,
-          ...(isBucketOnly ? { agencyPaymentReceivedAt: new Date() } : {}),
-        }
-      );
+      payment = await markLeadsPaid(leads, {
+        agencyPaymentStatus: newStatus,
+        agencyPaymentNote: receiptNote || undefined,
+        ...(isBucketOnly ? { agencyPaymentReceivedAt: new Date() } : {}),
+      });
     } catch (err) {
       await giveBack();
       throw err;
     }
-    // A lead clawed back meanwhile is not charged: what was sent for it goes
-    // to the bucket with the overage. All of them clawed back → the bucket used
-    // goes back, nothing else is written.
-    let paidLeads = leads;
-    if ((marked?.matchedCount ?? leads.length) < leads.length) {
-      const clawed = await Lead.find({ _id: { $in: leadIds }, clawedBackAt: { $ne: null } }).select('_id').lean();
-      const gone = new Set(clawed.map((l) => String(l._id)));
-      paidLeads = leads.filter((l) => !gone.has(String(l._id)));
-    }
+    const { payoutId, paidLeads } = payment;
     if (!paidLeads.length) {
       await giveBack();
-      return res.status(400).json({ message: 'These leads were clawed back meanwhile — nothing was paid' });
+      return res.status(400).json({ message: NOTHING_PAID_MESSAGE });
     }
     const paidIds = paidLeads.map((l) => l._id);
-    const charged = paidLeads.reduce((sum, l) => sum + (l.grossCommission || 0), 0);
-    const overage = effectiveTotal - charged;
+    const charged = billOf(paidLeads);
+    const overage = toFils(effectiveTotal - charged);
 
     // If auto-received, flip commissionStatus to payable so agent payout queue updates
     if (isBucketOnly) {
@@ -299,6 +294,7 @@ exports.submitPayout = async (req, res) => {
     const wallet = await creditWallet(agencyId, overage, { repayDebt: false });
 
     const payout = await AgencyPayout.create({
+      _id: payoutId,
       agency: agencyId,
       leads: paidIds,
       totalSelected: charged,
@@ -326,7 +322,7 @@ exports.submitPayout = async (req, res) => {
         const fullLeads = await Lead.find({ _id: { $in: paidIds }, clawedBackAt: null })
           .select('customerName agency agent commission').lean();
         await Promise.all(
-          fullLeads.map((l) =>
+          fullLeads.filter((l) => l.commission > 0).map((l) =>
             createAndEmit(
               [String(l.agency), String(l.agent)],
               {

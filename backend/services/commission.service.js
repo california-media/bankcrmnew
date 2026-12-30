@@ -6,25 +6,14 @@ const LoanProduct = require('../models/LoanProduct');
 const AccountProduct = require('../models/AccountProduct');
 const User = require('../models/User');
 const { isClawedBack } = require('./clawback.service');
+const { applyAmounts, applyRejection } = require('./leadMoney.service');
+const { isSmallAgencyLead, resolveSmallAgencyCommissions } = require('./smallAgency.service');
+const { findBracket } = require('../utils/productLevels');
 
 async function resolveCommissionAmount({ agency, productType, bank }) {
   if (!agency || !bank) return 0;
   const rule = await CommissionRule.findOne({ agency, productType, bank });
   return rule ? rule.amount : 0;
-}
-
-/**
- * Calculate gross commission for a lead based on its product type.
- * Card: fixed commissionAmount from CardProduct.
- * Loan: commissionRate % of loanAmount.
- * Falls back to CommissionRule if no product is linked.
- */
-function findBracket(brackets, salary) {
-  if (!brackets || brackets.length === 0) return null;
-  const sorted = [...brackets].sort((a, b) => a.minimumSalary - b.minimumSalary);
-  if (!salary) return sorted[0];
-  const eligible = sorted.filter((b) => b.minimumSalary <= salary);
-  return eligible.length ? eligible[eligible.length - 1] : sorted[0];
 }
 
 // A card with 2+ brackets is "salary-based": the client's salary picks the
@@ -87,6 +76,7 @@ function agentPayable(bracket, productType, { selfReferral, saSelf, version }) {
  * disbursement so later bracket edits don't affect already-disbursed leads.
  */
 async function resolveCommissions(lead) {
+  if (isSmallAgencyLead(lead)) return resolveSmallAgencyCommissions(lead);
   if (lead.productType === 'credit_card' && lead.cardProduct) {
     const card = await CardProduct.findById(lead.cardProduct);
     if (!card) return { receivable: 0, payable: 0, agencyOverride: 0, agencyOverrideAgency: null };
@@ -151,6 +141,14 @@ async function resolveGrossCommission(lead) {
   return receivable;
 }
 
+// A lead approved while its small agency is switched off never counts for the
+// monthly slab bonus. An undone rejection keeps what its approval decided.
+async function setSlabCounts(lead) {
+  if (!lead.smallAgency || lead.statusHistory?.at(-1)?.restored) return;
+  const agency = await User.findById(lead.smallAgency).select('isActive').lean();
+  lead.slabCounts = !!agency?.isActive;
+}
+
 async function recalcOnStatusChange(lead) {
   // A clawed-back lead is locked: never reset 'clawed_back' or re-lock its amounts.
   if (isClawedBack(lead)) return lead;
@@ -158,36 +156,18 @@ async function recalcOnStatusChange(lead) {
     // Lock both gross and agent commission at approval time so figures are
     // visible in admin Payouts immediately. Disbursement re-locks them in
     // case loan amount changed between approval and disbursal.
-    const { receivable, payable, agencyOverride, agencyOverrideAgency } = await resolveCommissions(lead);
-    lead.grossCommission = receivable;
-    lead.commission = payable;
-    lead.agencyOverrideAmount = agencyOverride;
-    lead.agencyOverrideAgency = agencyOverrideAgency;
-    if (lead.commissionStatus === 'none' || lead.commissionStatus === 'paid') {
-      lead.commissionStatus = 'pending';
-    }
-    if (agencyOverride > 0) {
-      if (lead.agencyOverrideStatus === 'none' || lead.agencyOverrideStatus === 'paid') {
-        lead.agencyOverrideStatus = 'pending';
-      }
-    } else {
-      lead.agencyOverrideStatus = 'none';
-    }
+    applyAmounts(lead, await resolveCommissions(lead));
+    if (lead.commissionStatus === 'none') lead.commissionStatus = 'pending';
+    await setSlabCounts(lead);
   } else if (lead.status === 'disbursed') {
-    // Re-lock both values at disbursement (loan amount may have changed).
+    // Re-lock the unpaid values at disbursement (loan amount may have changed).
     // Do NOT flip commissionStatus to payable here — that happens when
     // admin marks gross commission as received from the agency.
-    const { receivable, payable, agencyOverride, agencyOverrideAgency } = await resolveCommissions(lead);
-    lead.grossCommission = receivable;
-    lead.commission = payable;
-    lead.agencyOverrideAmount = agencyOverride;
-    lead.agencyOverrideAgency = agencyOverrideAgency;
+    applyAmounts(lead, await resolveCommissions(lead));
   } else if (lead.status === 'rejected') {
-    lead.grossCommission = 0;
-    lead.commission = 0;
-    lead.agencyOverrideAmount = 0;
-    lead.agencyOverrideAgency = null;
-    lead.commissionStatus = 'none';
+    applyRejection(lead);
+  } else if (lead.agencyOverrideStatus === 'pending') {
+    // Moved back to before the approval: the share is there again when it is approved again.
     lead.agencyOverrideStatus = 'none';
   }
   return lead;
@@ -205,6 +185,9 @@ function expectedEarnings(leads) {
   return Math.round(sum * 100) / 100;
 }
 
+/** Of a paid commission, what the agent keeps after a rejection or a lower loan amount. */
+const stillPaid = (lead) => (lead.commission || 0) - (lead.commissionTakenBack || 0);
+
 async function getAgentLedger(agentId) {
   const leads = await Lead.find({ agent: agentId, commissionStatus: { $ne: 'none' } })
     .populate('bank', 'name code')
@@ -221,12 +204,12 @@ async function getAgentLedger(agentId) {
   const sumBy = (s) =>
     leads.filter((l) => l.commissionStatus === s).reduce((acc, l) => acc + (l.commission || 0), 0);
 
-  // paid = actual received (commission minus unreleased hold)
+  // paid = actual received (minus an unreleased hold and what was taken back)
   const paidActual = leads
     .filter((l) => l.commissionStatus === 'paid')
     .reduce((acc, l) => {
       const unreleased = (!l.holdReleased && l.holdAmount > 0) ? (l.holdAmount || 0) : 0;
-      return acc + (l.commission || 0) - unreleased;
+      return acc + stillPaid(l) - unreleased;
     }, 0);
 
   const held = leads
@@ -241,6 +224,38 @@ async function getAgentLedger(agentId) {
     held,
     leads,
   };
+}
+
+/**
+ * Money this person was paid and that was taken back later (services/leadMoney.service.js),
+ * one row per lead, in the shape of the ledger's clawback rows: it explains their debt.
+ */
+async function getTakenBack(userId) {
+  const leads = await Lead.find({
+    $or: [
+      { agent: userId, commissionTakenBack: { $gt: 0 } },
+      { agencyOverrideAgency: userId, agencyOverrideTakenBack: { $gt: 0 } },
+      { smallAgency: userId, 'slabBonus.takenBack': { $gt: 0 } },
+    ],
+  })
+    .select('leadNumber customerName status statusHistory clawedBackAt updatedAt agent agencyOverrideAgency smallAgency commissionTakenBack agencyOverrideTakenBack slabBonus')
+    .lean();
+  return leads.map((l) => {
+    const ifMine = (owner, amount) => (String(owner) === String(userId) ? amount || 0 : 0);
+    const amount = ifMine(l.agent, l.commissionTakenBack)
+      + ifMine(l.agencyOverrideAgency, l.agencyOverrideTakenBack)
+      + ifMine(l.smallAgency, l.slabBonus?.takenBack);
+    const isRejected = l.status === 'rejected';
+    const rejectedAt = isRejected && (l.statusHistory || []).findLast((h) => h.status === 'rejected')?.changedAt;
+    return {
+      _id: `${l._id}-taken-back`,
+      leadNumber: l.leadNumber,
+      customerName: l.customerName,
+      amount: Math.round(amount * 100) / 100,
+      reason: (isRejected && 'Lead rejected') || (l.clawedBackAt && 'Lead clawed back') || 'Loan amount changed',
+      createdAt: rejectedAt || l.clawedBackAt || l.updatedAt,
+    };
+  });
 }
 
 async function getMonthlyBonus(agentId, year, month) {
@@ -276,6 +291,8 @@ module.exports = {
   resolveGrossCommission,
   recalcOnStatusChange,
   expectedEarnings,
+  stillPaid,
   getAgentLedger,
+  getTakenBack,
   getMonthlyBonus,
 };

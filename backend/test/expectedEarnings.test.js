@@ -61,3 +61,17 @@ test('agent ledger sends the expected total, without adding open leads to its ro
   assert.equal(ledger.pending, 2000);
   assert.equal(ledger.leads.length, 3);
 });
+
+test('paid totals leave out what was taken back', async (t) => {
+  const paid = [
+    { agent: AGENT, status: 'disbursed', commissionStatus: 'paid', commission: 1000, commissionTakenBack: 250, commissionPaidAt: now, createdAt: now },
+    { agent: AGENT, status: 'disbursed', commissionStatus: 'paid', commission: 500, holdAmount: 100, commissionPaidAt: now, createdAt: now },
+  ];
+  t.mock.method(Lead, 'find', () => thenable(paid));
+  t.mock.method(Lead, 'countDocuments', async () => 0);
+  t.mock.method(EmployeeStatus, 'find', () => thenable([]));
+  assert.equal((await commissionService.getAgentLedger(AGENT)).paid, 750 + 400);
+  const res = { json(b) { this.body = b; }, status(c) { this.code = c; return this; } };
+  await leadCtrl.stats({ user: { _id: AGENT } }, res);
+  assert.equal(res.body.paidEarnings, 750 + 500);
+});

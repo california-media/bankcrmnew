@@ -1,13 +1,20 @@
 const User = require('../models/User');
 const Lead = require('../models/Lead');
 const { generateReferralCode } = require('../utils/token');
-const { releaseSubAgents } = require('../utils/superAgent');
+const PayoutCorrection = require('../models/PayoutCorrection');
+const SmallAgencyRate = require('../models/SmallAgencyRate');
+const SmallAgencySlab = require('../models/SmallAgencySlab');
+const SlabBonusPayout = require('../models/SlabBonusPayout');
+const { releaseSubAgents, bringBackSubAgents, forgetReturnTo } = require('../utils/superAgent');
 const { createAndEmit } = require('../utils/notify');
 const { sendPartnerWelcome } = require('../services/partnerWelcome.service');
+const { stillPaid } = require('../services/commission.service');
 
 // A clawed-back lead keeps status 'approved'/'disbursed' but no longer counts as one.
 // Aggregation form: true when clawedBackAt is missing or null.
 const NOT_CLAWED_BACK = { $not: ['$clawedBackAt'] };
+// Aggregation form of commission.service stillPaid, for paid commissions.
+const STILL_PAID = { $subtract: [{ $ifNull: ['$commission', 0] }, { $ifNull: ['$commissionTakenBack', 0] }] };
 
 const sanitizeAgent = (user) => ({
   id: user._id,
@@ -23,6 +30,8 @@ const sanitizeAgent = (user) => ({
   agency: user.agency,
   isSuperAgent: !!user.isSuperAgent,
   superAgentCode: user.superAgentCode,
+  isSmallAgency: !!user.isSmallAgency,
+  companyName: user.companyName,
   superAgent: user.superAgent,
 });
 
@@ -30,16 +39,16 @@ const sanitizeAgent = (user) => ({
  * GET /api/admin/agents  (admin)
  * Response: agents with summary counts (total leads, approved leads, paid commission).
  */
-const listAgentsWhere = (superOnly) => async (req, res) => {
+// Pending sign-ups live in the "Pending Approval" tab of their own page.
+const SUPER_AGENTS = { role: 'agent', isSuperAgent: true, isSmallAgency: { $ne: true } };
+const SMALL_AGENCIES = { role: 'agent', isSmallAgency: true };
+const listAgentsWhere = (filter) => async (req, res) => {
   try {
-    // Pending super agent sign-ups live in the Super Agents "Pending Approval" tab.
-    const agents = await User.find(superOnly
-      ? { role: 'agent', isSuperAgent: true, registrationStatus: { $ne: 'pending' } }
-      : { role: 'agent', isSuperAgent: { $ne: true } })
+    const agents = await User.find(filter)
       .select('-password -inviteToken -inviteTokenExpires')
       .populate('referredBy', 'name email referralCode')
       .populate('agency', 'name email')
-      .populate('superAgent', 'name email superAgentCode')
+      .populate('superAgent', 'name companyName email superAgentCode isSmallAgency')
       .sort({ createdAt: -1 });
 
     const ids = agents.map((a) => a._id);
@@ -54,9 +63,9 @@ const listAgentsWhere = (superOnly) => async (req, res) => {
         $group: {
           _id: '$agent',
           total: { $sum: 1 },
-          approved: { $sum: { $cond: [{ $and: [{ $eq: ['$status', 'approved'] }, NOT_CLAWED_BACK] }, 1, 0] } },
+          approved: { $sum: { $cond: [{ $and: [{ $in: ['$status', ['approved', 'disbursed']] }, NOT_CLAWED_BACK] }, 1, 0] } },
           paidCommission: {
-            $sum: { $cond: [{ $eq: ['$commissionStatus', 'paid'] }, '$commission', 0] },
+            $sum: { $cond: [{ $eq: ['$commissionStatus', 'paid'] }, STILL_PAID, 0] },
           },
         },
       },
@@ -73,8 +82,9 @@ const listAgentsWhere = (superOnly) => async (req, res) => {
     res.status(500).json({ message: err.message });
   }
 };
-exports.listAgents = listAgentsWhere(false);
-exports.listSuperAgents = listAgentsWhere(true);
+exports.listAgents = listAgentsWhere({ role: 'agent', isSuperAgent: { $ne: true } });
+exports.listSuperAgents = listAgentsWhere({ ...SUPER_AGENTS, registrationStatus: { $ne: 'pending' } });
+exports.listSmallAgencies = listAgentsWhere({ ...SMALL_AGENCIES, registrationStatus: { $ne: 'pending' } });
 
 /**
  * GET /api/admin/overview  (admin)
@@ -96,23 +106,23 @@ exports.overview = async (req, res) => {
       Lead.countDocuments({ status: { $in: ['submitted', 'under_review', 'assigned', 'approved'] }, clawedBackAt: null }),
       Lead.countDocuments({ cpvDone: true, clawedBackAt: null }),
       Lead.countDocuments({ activateDone: true, clawedBackAt: null }),
-      Lead.aggregate([{ $match: { commissionStatus: 'paid' } }, { $group: { _id: null, sum: { $sum: '$commission' } } }]),
+      Lead.aggregate([{ $match: { commissionStatus: 'paid' } }, { $group: { _id: null, sum: { $sum: STILL_PAID } } }]),
       Lead.aggregate([{ $match: { commissionStatus: 'payable' } }, { $group: { _id: null, sum: { $sum: '$commission' } } }]),
       // Clawed-back leads get their own 'clawed_back' bucket (never approved /
       // disbursed), so the stages still add up to totalLeads.
       Lead.aggregate([{ $group: { _id: { $cond: [{ $ifNull: ['$clawedBackAt', false] }, 'clawed_back', '$status'] }, count: { $sum: 1 } } }]),
       Lead.aggregate([
         { $match: { commissionStatus: 'paid' } },
-        { $group: { _id: '$agent', paid: { $sum: '$commission' } } },
+        { $group: { _id: '$agent', paid: { $sum: STILL_PAID } } },
         { $sort: { paid: -1 } },
         { $limit: 5 },
         { $lookup: { from: 'users', localField: '_id', foreignField: '_id', as: 'agentDoc' } },
         { $unwind: '$agentDoc' },
-        { $project: { _id: 1, name: '$agentDoc.name', email: '$agentDoc.email', paid: 1 } },
+        { $project: { _id: 1, name: '$agentDoc.name', email: '$agentDoc.email', companyName: '$agentDoc.companyName', isSmallAgency: '$agentDoc.isSmallAgency', paid: 1 } },
       ]),
       Lead.aggregate([
         { $match: { commissionStatus: 'paid' } },
-        { $group: { _id: '$productType', paid: { $sum: '$commission' }, count: { $sum: 1 } } },
+        { $group: { _id: '$productType', paid: { $sum: STILL_PAID }, count: { $sum: 1 } } },
       ]),
     ]);
 
@@ -134,14 +144,14 @@ exports.overview = async (req, res) => {
     const [thisMonthLeads, lastMonthLeads, thisMonthPaid, lastMonthPaid, thisMonthActive, lastMonthActive] = await Promise.all([
       Lead.countDocuments({ createdAt: { $gte: startOfMonth } }),
       Lead.countDocuments({ createdAt: { $gte: startOfLastMonth, $lt: startOfMonth } }),
-      Lead.aggregate([{ $match: { commissionStatus: 'paid', createdAt: { $gte: startOfMonth } } }, { $group: { _id: null, sum: { $sum: '$commission' } } }]),
-      Lead.aggregate([{ $match: { commissionStatus: 'paid', createdAt: { $gte: startOfLastMonth, $lt: startOfMonth } } }, { $group: { _id: null, sum: { $sum: '$commission' } } }]),
+      Lead.aggregate([{ $match: { commissionStatus: 'paid', createdAt: { $gte: startOfMonth } } }, { $group: { _id: null, sum: { $sum: STILL_PAID } } }]),
+      Lead.aggregate([{ $match: { commissionStatus: 'paid', createdAt: { $gte: startOfLastMonth, $lt: startOfMonth } } }, { $group: { _id: null, sum: { $sum: STILL_PAID } } }]),
       Lead.countDocuments({ status: { $in: ['submitted', 'under_review', 'assigned', 'approved'] }, clawedBackAt: null, createdAt: { $gte: startOfMonth } }),
       Lead.countDocuments({ status: { $in: ['submitted', 'under_review', 'assigned', 'approved'] }, clawedBackAt: null, createdAt: { $gte: startOfLastMonth, $lt: startOfMonth } }),
     ]);
     const delta = (curr, prev) => prev === 0 ? null : +((curr - prev) / prev * 100).toFixed(1);
 
-    const PRODUCT_LABELS = { credit_card: 'Credit Card', loan: 'Loan' };
+    const PRODUCT_LABELS = { credit_card: 'Credit Card', loan: 'Loan', account: 'Account' };
     const productPayouts = productPayoutsAgg.map((p) => ({
       type: p._id,
       label: PRODUCT_LABELS[p._id] || p._id,
@@ -183,7 +193,7 @@ exports.getAgent = async (req, res) => {
     const agent = await User.findOne({ _id: req.params.id, role: 'agent' })
       .select('-password -inviteToken -inviteTokenExpires')
       .populate('referredBy', 'name email referralCode')
-      .populate('superAgent', 'name email superAgentCode')
+      .populate('superAgent', 'name companyName email superAgentCode isSmallAgency')
       .populate('bankDetails.verifiedBy', 'name email');
     if (!agent) return res.status(404).json({ message: 'Agent not found' });
 
@@ -192,7 +202,7 @@ exports.getAgent = async (req, res) => {
       : [];
 
     const leads = await Lead.find({ agent: agent._id })
-      .select('status commission commissionStatus createdAt customerName bank productType loanAmount leadNumber clawedBackAt')
+      .select('status commission commissionTakenBack commissionStatus createdAt customerName bank productType loanAmount leadNumber clawedBackAt')
       .populate('bank', 'name')
       .sort({ createdAt: -1 });
 
@@ -201,7 +211,7 @@ exports.getAgent = async (req, res) => {
       total: leads.length,
       approved: leads.filter((l) => ['approved', 'disbursed'].includes(l.status) && !l.clawedBackAt).length,
       paid: paidLeads.length,
-      paidCommission: paidLeads.reduce((s, l) => s + (l.commission || 0), 0),
+      paidCommission: paidLeads.reduce((s, l) => s + stillPaid(l), 0),
       pending: leads.filter((l) => ['submitted', 'under_review', 'assigned'].includes(l.status)).length,
     };
 
@@ -228,7 +238,7 @@ exports.createAgent = async (req, res) => {
     let superAgent;
     if (superAgentCode && String(superAgentCode).trim()) {
       const sa = await User.findOne({ superAgentCode: String(superAgentCode).trim().toUpperCase(), isSuperAgent: true, isActive: true });
-      if (!sa) return res.status(400).json({ message: 'Invalid or inactive super agent code' });
+      if (!sa) return res.status(400).json({ message: 'Invalid or inactive super agent or small agency code' });
       superAgent = sa._id;
     }
 
@@ -260,6 +270,7 @@ exports.updateAgent = async (req, res) => {
     if (!agent) return res.status(404).json({ message: 'Agent not found' });
 
     const { name, email, phone, holdPct, bankDetails, agency, superAgentCode } = req.body;
+    const partnerBefore = [agent.superAgent, agent.agency].map((x) => String(x || ''));
     if (name !== undefined) agent.name = name;
     if (phone !== undefined) agent.phone = phone;
     if (holdPct !== undefined) agent.holdPct = Math.min(100, Math.max(0, Number(holdPct) || 0));
@@ -267,6 +278,7 @@ exports.updateAgent = async (req, res) => {
       if (agency === null || agency === '') {
         agent.agency = undefined;
       } else {
+        if (agent.isSmallAgency) return res.status(400).json({ message: 'A small agency works with MySilah directly and cannot be under a processing agency' });
         const targetAgency = await User.findOne({ _id: agency, role: 'agency' });
         if (!targetAgency) return res.status(400).json({ message: 'Target agency not found' });
         agent.agency = targetAgency._id;
@@ -278,10 +290,16 @@ exports.updateAgent = async (req, res) => {
       } else {
         if (agent.isSuperAgent) return res.status(400).json({ message: 'A super agent cannot be attached to another super agent' });
         const sa = await User.findOne({ superAgentCode: String(superAgentCode).trim().toUpperCase(), isSuperAgent: true, isActive: true });
-        if (!sa) return res.status(400).json({ message: 'Invalid or inactive super agent code' });
+        if (!sa) return res.status(400).json({ message: 'Invalid or inactive super agent or small agency code' });
         agent.superAgent = sa._id;
       }
     }
+    // A lead of an agent under both would have two partners to pay.
+    if (agent.agency && agent.superAgent && await User.exists({ _id: agent.superAgent, isSmallAgency: true })) {
+      return res.status(400).json({ message: 'An agent can have only one: a processing agency or a small agency. Remove one of them first.' });
+    }
+    // Admin gave the agent another partner: it does not go back to a small agency that is switched on again.
+    if ([agent.superAgent, agent.agency].some((x, i) => String(x || '') !== partnerBefore[i])) agent.returnToSmallAgency = null;
     if (email) {
       const lower = email.toLowerCase();
       const conflict = await User.findOne({ email: lower, _id: { $ne: agent._id } });
@@ -332,6 +350,23 @@ exports.resetAgentPassword = async (req, res) => {
   }
 };
 
+// A small agency's agents move to MySilah while it is switched off, and come back
+// when it is switched on. They are told, because their amounts can change.
+const switchSmallAgency = async (smallAgency, actorId) => {
+  const name = smallAgency.companyName || smallAgency.name;
+  const agentIds = smallAgency.isActive
+    ? await bringBackSubAgents(smallAgency._id)
+    : await releaseSubAgents(smallAgency._id, { comeBack: true });
+  if (!agentIds.length) return;
+  await createAndEmit(agentIds, {
+    type: 'announcement',
+    title: smallAgency.isActive ? `You are with ${name} again` : 'You now work directly with MySilah',
+    body: smallAgency.isActive
+      ? `${name} is active again and you are one of its agents again. The amount you earn on new leads can be different. Leads you already sent do not change.`
+      : `${name} is not active at the moment. The amount you earn on new leads can be different. Leads you already sent do not change.`,
+  }, actorId).catch(() => {});
+};
+
 /**
  * PATCH /api/admin/agents/:id/toggle-active  (admin)
  */
@@ -339,12 +374,18 @@ exports.toggleAgentActive = async (req, res) => {
   try {
     const agent = await User.findOne({ _id: req.params.id, role: 'agent' });
     if (!agent) return res.status(404).json({ message: 'Agent not found' });
+    if (agent.isDeleted && !agent.isActive) return res.status(400).json({ message: 'The owner deleted this account, so it cannot be switched on again.' });
     agent.isActive = !agent.isActive;
     agent.deactivatedAt = agent.isActive ? null : new Date();
+    // Rejected at sign-up and let in after all: the same as an approval.
+    const approvedNow = agent.isActive && agent.registrationStatus === 'rejected';
+    if (approvedNow) agent.registrationStatus = 'approved';
     await agent.save();
+    if (approvedNow && agent.isSuperAgent) sendPartnerWelcome(agent).catch(() => {});
     // Deactivated super agent: sub-agents go straight to MySilah from now on
     // (leads already submitted keep their super agent, see Lead.superAgent).
-    if (!agent.isActive && agent.isSuperAgent) await releaseSubAgents(agent._id);
+    if (agent.isSmallAgency) await switchSmallAgency(agent, req.user._id);
+    else if (!agent.isActive && agent.isSuperAgent) await releaseSubAgents(agent._id);
     res.json({ user: sanitizeAgent(agent) });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -356,9 +397,25 @@ exports.toggleAgentActive = async (req, res) => {
  */
 exports.deleteAgent = async (req, res) => {
   try {
+    // A small agency's leads are paid by its amounts and to its account, so one that was used stays.
+    const smallAgency = await User.findOne({ _id: req.params.id, role: 'agent', isSmallAgency: true }).select('clawbackDue').lean();
+    if (smallAgency) {
+      const { _id } = smallAgency;
+      const used = smallAgency.clawbackDue > 0
+        || await Lead.exists({ $or: [{ agent: _id }, { superAgent: _id }, { smallAgency: _id }] })
+        || await PayoutCorrection.exists({ user: _id })
+        || await SlabBonusPayout.exists({ agency: _id });
+      if (used) return res.status(400).json({ message: 'This small agency has leads or open money, so it cannot be deleted. Switch it off instead.' });
+    }
+
     const agent = await User.findOneAndDelete({ _id: req.params.id, role: 'agent' });
     if (!agent) return res.status(404).json({ message: 'Agent not found' });
     if (agent.isSuperAgent) await releaseSubAgents(agent._id);
+    if (agent.isSmallAgency) {
+      await forgetReturnTo(agent._id);
+      await SmallAgencyRate.deleteMany({ agency: agent._id });
+      await SmallAgencySlab.deleteMany({ agency: agent._id });
+    }
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -366,12 +423,12 @@ exports.deleteAgent = async (req, res) => {
 };
 
 /**
- * GET /api/admin/agencies/pending?type=super  (admin)
- * Default: pending agencies. type=super: pending super agents.
+ * GET /api/admin/agencies/pending?type=super|small  (admin)
+ * Default: pending agencies. type=super: pending super agents. type=small: pending small agencies.
  */
 exports.listPendingAgencies = async (req, res) => {
   try {
-    const filter = req.query.type === 'super' ? { role: 'agent', isSuperAgent: true } : { role: 'agency' };
+    const filter = { super: SUPER_AGENTS, small: SMALL_AGENCIES }[req.query.type] || { role: 'agency' };
     const agencies = await User.find({ ...filter, registrationStatus: 'pending' })
       .select('-password -inviteToken -inviteTokenExpires')
       .sort({ createdAt: -1 });
@@ -393,6 +450,28 @@ exports.approveAgency = async (req, res) => {
     await agency.save();
     if (agency.isSuperAgent) sendPartnerWelcome(agency).catch(() => {});
     res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+/**
+ * PATCH /api/admin/agencies/:id/partner-type  (admin)
+ * Body: { type: 'super_agent'|'small_agency', companyName? }
+ * The wrong choice was made at sign-up. Only while the request is pending: later
+ * there are leads and agents. A small agency needs a company name.
+ */
+exports.setPartnerType = async (req, res) => {
+  try {
+    const { type, companyName } = req.body;
+    if (!['super_agent', 'small_agency'].includes(type)) return res.status(400).json({ message: 'Unknown partner type' });
+    const partner = await User.findOne({ _id: req.params.id, role: 'agent', isSuperAgent: true, registrationStatus: 'pending' });
+    if (!partner) return res.status(404).json({ message: 'This request is not pending any more' });
+    if (String(companyName || '').trim()) partner.companyName = String(companyName).trim();
+    if (type === 'small_agency' && !partner.companyName) return res.status(400).json({ message: 'Company name is required' });
+    partner.isSmallAgency = type === 'small_agency';
+    await partner.save();
+    res.json({ user: sanitizeAgent(partner) });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

@@ -36,6 +36,9 @@ const sanitize = (user) => ({
   referralCode: user.referralCode,
   isSuperAgent: !!user.isSuperAgent,
   superAgentCode: user.superAgentCode,
+  isSmallAgency: !!user.isSmallAgency,
+  canSetAgentRates: !!user.canSetAgentRates,
+  companyName: user.companyName,
   employeeType: user.employeeType,
   canViewPayouts: user.canViewPayouts,
   adminScope: user.adminScope,
@@ -54,6 +57,9 @@ const sanitizeFull = (user) => ({
   referralCode: user.referralCode,
   isSuperAgent: !!user.isSuperAgent,
   superAgentCode: user.superAgentCode,
+  isSmallAgency: !!user.isSmallAgency,
+  canSetAgentRates: !!user.canSetAgentRates,
+  companyName: user.companyName,
   superAgent: user.superAgent,
   leadCount: user.leadCount,
   isActive: user.isActive,
@@ -125,7 +131,7 @@ exports.registerAgent = async (req, res) => {
     let superAgent;
     if (superAgentCode && String(superAgentCode).trim()) {
       const sa = await User.findOne({ superAgentCode: String(superAgentCode).trim().toUpperCase(), isSuperAgent: true, isActive: true });
-      if (!sa) return res.status(400).json({ message: 'Invalid super agent code' });
+      if (!sa) return res.status(400).json({ message: 'Invalid super agent or small agency code' });
       superAgent = sa._id;
     }
 
@@ -255,7 +261,13 @@ exports.verifyEmail = async (req, res) => {
 exports.registerAgency = async (req, res) => {
   try {
     const { name, companyName, tradeLicense, email, phone, password, city, phoneVerifyToken, accountType } = req.body;
-    const isSuperAgent = accountType === 'super_agent';
+    // The app in the stores sends no accountType for an agency. One we don't know is refused, never guessed.
+    if (accountType && !['agency', 'super_agent', 'small_agency'].includes(accountType)) {
+      return res.status(400).json({ message: 'Unknown account type' });
+    }
+    // A small agency is stored as a super agent that is a company (see User.isSmallAgency).
+    const isSmallAgency = accountType === 'small_agency';
+    const isSuperAgent = accountType === 'super_agent' || isSmallAgency;
     // Signed up with UAE PASS (the app's Super Referral Partner page): the verified prefill token gives the
     // UAE PASS id and Emirates ID.
     const resolved = resolveVerifiedUaepass(req.body, process.env.JWT_SECRET);
@@ -265,6 +277,7 @@ exports.registerAgency = async (req, res) => {
       return res.status(400).json({ message: isSuperAgent ? 'Name, email, and password are required' : 'Company name, email, and password are required' });
     }
     if (isSuperAgent && !name) return res.status(400).json({ message: 'Name, email, and password are required' });
+    if (isSmallAgency && !String(companyName || '').trim()) return res.status(400).json({ message: 'Company name is required' });
     if (!phone || !phoneVerifyToken) {
       return res.status(400).json({ message: 'Phone verification is required' });
     }
@@ -289,13 +302,14 @@ exports.registerAgency = async (req, res) => {
       return res.status(409).json({ message: 'This UAE Pass account is already linked to another account' });
     }
 
-    // Explicit accountType: 'super_agent' => agent-type account that can have
-    // sub-agents (no company / trade license), otherwise a regular Agency.
-    const license = isSuperAgent ? '' : String(tradeLicense || '').trim();
+    // 'super_agent' => agent-type account that can have sub-agents (no company / trade
+    // license); 'small_agency' => the same with a company; otherwise a regular Agency.
+    const isCompany = !isSuperAgent || isSmallAgency;
+    const license = isCompany ? String(tradeLicense || '').trim() : '';
 
     await User.create({
       name: name || companyName,
-      ...(isSuperAgent ? {} : { companyName }),
+      ...(isCompany ? { companyName: isSmallAgency ? String(companyName).trim() : companyName } : {}),
       ...(license ? { tradeLicense: license } : {}),
       email: email.toLowerCase(),
       password,
@@ -307,7 +321,7 @@ exports.registerAgency = async (req, res) => {
       ...(uaepassTitle ? { uaepassTitle } : {}),
       role: isSuperAgent ? 'agent' : 'agency',
       ...(isSuperAgent
-        ? { isSuperAgent: true, superAgentCode: await generateSuperAgentCode(), referralCode: await generateUniqueReferralCode() }
+        ? { isSuperAgent: true, ...(isSmallAgency ? { isSmallAgency: true } : {}), superAgentCode: await generateSuperAgentCode(), referralCode: await generateUniqueReferralCode() }
         : {}),
       isActive: false,
       registrationStatus: 'pending',
@@ -315,7 +329,7 @@ exports.registerAgency = async (req, res) => {
 
     res.status(201).json({
       message: 'Registration submitted. Awaiting admin approval.',
-      accountType: isSuperAgent ? 'super_agent' : 'agency',
+      accountType: isSmallAgency ? 'small_agency' : isSuperAgent ? 'super_agent' : 'agency',
     });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -415,7 +429,7 @@ exports.getProfile = async (req, res) => {
       .select('-password -inviteToken -inviteTokenExpires')
       .populate('agency', 'name email phone')
       .populate('referredBy', 'name email referralCode')
-      .populate('superAgent', 'name superAgentCode')
+      .populate('superAgent', 'name companyName superAgentCode isSmallAgency')
       .populate('bankDetails.verifiedBy', 'name email');
     if (!user) return res.status(404).json({ message: 'User not found' });
     res.json({ user: sanitizeFull(user) });

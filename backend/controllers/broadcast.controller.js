@@ -32,13 +32,17 @@ exports.options = async (req, res) => {
   try {
     const [agencies, superAgents, nationalities, locations] = await Promise.all([
       User.find({ role: 'agency', ...ACTIVE }).select('name companyName email').lean(),
-      User.find({ role: 'agent', isSuperAgent: true, ...ACTIVE }).select('name email').lean(),
+      User.find({ role: 'agent', isSuperAgent: true, ...ACTIVE }).select('name companyName email isSmallAgency').lean(),
       User.distinct('nationality', { role: 'agent', ...ACTIVE }),
       User.distinct('location', { role: 'agency', ...ACTIVE }),
     ]);
     res.json({
       agencies: agencies.map((a) => ({ _id: a._id, name: displayName(a) })).sort(byName),
-      superAgents: superAgents.map((s) => ({ _id: s._id, name: s.name || s.email })).sort(byName),
+      superAgents: superAgents.map((s) => ({
+        _id: s._id,
+        name: (s.isSmallAgency && s.companyName) || s.name || s.email,
+        isSmallAgency: !!s.isSmallAgency,
+      })).sort(byName),
       nationalities: cleanSorted(nationalities),
       locations: cleanSorted(locations),
     });

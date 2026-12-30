@@ -1,43 +1,57 @@
 const Lead = require('../models/Lead');
 const User = require('../models/User');
 
-// Money/contact fields a super agent must never see on a sub-agent's lead.
-// They only see their own override (SA differ), exposed as myCommission*.
-const HIDDEN_ON_SUB_LEAD = [
-  'phone', 'email',
-  'commission', 'grossCommission', 'commissionStatus', 'commissionPaidAt', 'payoutHistory',
-  'agentCommissionType', 'agentCommissionValue',
-  'holdAmount', 'holdReleased', 'holdReleasedAt', 'clawbackUntil', 'holdClawbackDeducted',
-  'agencyPaymentStatus',
-];
+// What a super agent or small agency sees of a lead its agent submitted. Only
+// these fields are sent: a field added to Lead later stays hidden until it is
+// added here. Never here: the customer's phone, email or their change history,
+// internal notes, documents, the processing agency's receipt, staff e-mails, and
+// any money except the partner's own share (sent as myCommission*).
+const SHOWN_ON_SUB_LEAD = new Set([
+  '_id', 'leadNumber', 'referenceNo', 'isReferral', 'source', 'createdAt', 'updatedAt',
+  'customerName', 'nationality', 'city', 'visaType', 'companyName', 'jobTitle', 'yearsOfExperience', 'customerSalary',
+  'productType', 'bank', 'cardProduct', 'loanProduct', 'accountProduct', 'accountType', 'loanAmount', 'loanType',
+  'status', 'statusHistory', 'productHistory', 'engagementStatus', 'employeeStatus', 'consentStatus', 'loanStatus',
+  'agent', 'agency', 'assignedEmployee', 'assignedCpvEmployee', 'assignedSalesEmployee',
+  'notes', 'remarks', 'clawedBackAt', 'clawbackReason',
+]);
+// Bank milestones come in pairs (cpvDone + cpvNote, ...): read from the model so
+// a new milestone shows up by itself.
+Object.keys(Lead.schema.paths)
+  .filter((path) => path.endsWith('Done'))
+  .forEach((done) => {
+    SHOWN_ON_SUB_LEAD.add(done);
+    SHOWN_ON_SUB_LEAD.add(done.replace(/Done$/, 'Note'));
+  });
 
 const redactForSuperAgent = (leadDoc) => {
-  const out = leadDoc.toObject ? leadDoc.toObject() : { ...leadDoc };
-  HIDDEN_ON_SUB_LEAD.forEach((f) => delete out[f]);
-  if (out.agent && typeof out.agent === 'object') out.agent = { _id: out.agent._id, name: out.agent.name };
-  delete out.leadNotes;
-  delete out.documents;
+  const lead = leadDoc.toObject ? leadDoc.toObject() : leadDoc;
+  const out = Object.fromEntries(Object.entries(lead).filter(([key]) => SHOWN_ON_SUB_LEAD.has(key)));
+  const nameOnly = (person) => (person?.name ? { _id: person._id, name: person.name } : person);
+  out.agent = nameOnly(out.agent);
+  for (const k of ['statusHistory', 'productHistory']) {
+    if (out[k]) out[k] = out[k].map((h) => ({ ...h, changedBy: nameOnly(h.changedBy) }));
+  }
   // Strip agent-facing payable/receivable out of populated product brackets
   ['cardProduct', 'loanProduct', 'accountProduct'].forEach((k) => {
     if (out[k] && Array.isArray(out[k].commissionBrackets)) {
       out[k] = {
         ...out[k],
-        commissionBrackets: out[k].commissionBrackets.map((b) => ({
-          minimumSalary: b.minimumSalary,
-          agencyOverride: b.agencyOverride,
-        })),
+        commissionBrackets: lead.smallAgencyRate?.brackets
+          // A small agency's share per level, from the amounts saved on the lead (loans: %).
+          ? lead.smallAgencyRate.brackets.map((b) => ({
+            minimumSalary: b.minimumSalary,
+            [k === 'loanProduct' ? 'agencyOverridePct' : 'agencyOverride']: Math.round((b.total - b.agentAmount) * 10000) / 10000,
+          }))
+          : out[k].commissionBrackets.map((b) => ({
+            minimumSalary: b.minimumSalary,
+            agencyOverride: b.agencyOverride,
+          })),
       };
     }
   });
-  out.myCommission = leadDoc.agencyOverrideAmount || 0;
-  out.myCommissionStatus = leadDoc.agencyOverrideStatus || 'none';
-  out.myCommissionPaidAt = leadDoc.agencyOverridePaidAt;
-  delete out.agencyOverrideAmount;
-  delete out.agencyOverrideStatus;
-  delete out.agencyOverridePaidAt;
-  delete out.agencyOverrideClawbackDeducted;
-  delete out.agencyOverrideAgency;
-  delete out.superAgent;
+  out.myCommission = lead.agencyOverrideAmount || 0;
+  out.myCommissionStatus = lead.agencyOverrideStatus || 'none';
+  out.myCommissionPaidAt = lead.agencyOverridePaidAt;
   return out;
 };
 
@@ -61,6 +75,7 @@ exports.subAgentLeads = async (req, res) => {
       .populate('loanProduct', 'name loanCategory')
       .populate('accountProduct', 'name accountCategory')
       .populate('employeeStatus', 'label color')
+      .populate('consentStatus', 'label color')
       .sort({ updatedAt: -1 });
     res.json(leads.map(redactForSuperAgent));
   } catch (err) {
@@ -107,10 +122,12 @@ exports.earnings = async (req, res) => {
       .populate('cardProduct', 'name')
       .populate('loanProduct', 'name')
       .populate('accountProduct', 'name')
-      .select('leadNumber customerName status productType bank agent cardProduct loanProduct accountProduct agencyOverrideAmount agencyOverrideStatus agencyOverridePaidAt updatedAt')
+      .select('leadNumber customerName status productType bank agent cardProduct loanProduct accountProduct agencyOverrideAmount agencyOverrideTakenBack agencyOverrideClawbackDeducted agencyOverrideStatus agencyOverridePaidAt updatedAt')
       .sort({ updatedAt: -1 })
       .lean();
-    const rows = leads.map((l) => ({
+    // The share is decided at approval: before that a lead is not in the list, however it was sent.
+    const isWaiting = (l) => ['draft', 'submitted'].includes(l.status) && l.agencyOverrideStatus === 'none';
+    const rows = leads.filter((l) => !isWaiting(l)).map((l) => ({
       _id: l._id,
       leadNumber: l.leadNumber,
       customerName: l.customerName,
@@ -120,11 +137,15 @@ exports.earnings = async (req, res) => {
       agent: l.agent ? { name: l.agent.name } : null,
       product: l.cardProduct || l.loanProduct || l.accountProduct || null,
       amount: l.agencyOverrideAmount,
+      // Paid, then taken back: the lead was rejected or its loan became smaller.
+      takenBack: l.agencyOverrideTakenBack || 0,
+      // The part of the payment that repaid a debt: the rest was sent.
+      clawbackDeducted: l.agencyOverrideClawbackDeducted || 0,
       paymentStatus: l.agencyOverrideStatus,
       paidAt: l.agencyOverridePaidAt,
       updatedAt: l.updatedAt,
     }));
-    const sum = (st) => rows.filter((r) => r.paymentStatus === st).reduce((a, r) => a + (r.amount || 0), 0);
+    const sum = (st) => rows.filter((r) => r.paymentStatus === st).reduce((a, r) => a + (r.amount || 0) - r.takenBack, 0);
     const me = await User.findById(req.user._id).select('clawbackDue').lean();
     res.json({ pending: sum('pending'), paid: sum('paid'), total: sum('pending') + sum('paid'), clawbackDue: me?.clawbackDue || 0, leads: rows });
   } catch (err) {
@@ -136,28 +157,32 @@ exports.earnings = async (req, res) => {
 // has one can't switch or leave on their own (admin still can, from Agents).
 // Agents under an agency stay out so a lead never has both above it.
 const joinBlockReason = (user) => {
+  if (user.isSmallAgency) return 'A small agency cannot join another partner';
   if (user.isSuperAgent) return 'A super agent cannot join another super agent';
   if (user.agency) return 'Agents under an agency cannot join a super agent';
-  if (user.superAgent) return 'You are already attached to a super agent';
+  if (user.superAgent) return 'You are already attached to a super agent or small agency';
   return null;
 };
 
 const findJoinableSuperAgent = (code) =>
   User.findOne({ superAgentCode: String(code || '').trim().toUpperCase(), isSuperAgent: true, isActive: true })
-    .select('name superAgentCode');
+    .select('name companyName superAgentCode isSmallAgency');
+// A small agency goes by its company.
+const companyOf = (partner) => (partner.isSmallAgency && partner.companyName ? { companyName: partner.companyName } : {});
 
 /**
  * GET /api/super-agent/lookup?code=SA1234AB  (agent)
- * Response: { name, superAgentCode } — shown to the agent before they confirm joining.
+ * Response: { name, companyName (small agency), superAgentCode, partnerType } — shown to the agent before they confirm joining.
+ * partnerType 'small_agency': the agent's own amount can change, so the page must not promise otherwise.
  */
 exports.lookup = async (req, res) => {
   try {
     const blocked = joinBlockReason(req.user);
     if (blocked) return res.status(400).json({ message: blocked });
-    if (!String(req.query.code || '').trim()) return res.status(400).json({ message: 'Enter a super agent code' });
+    if (!String(req.query.code || '').trim()) return res.status(400).json({ message: 'Enter a super agent or small agency code' });
     const sa = await findJoinableSuperAgent(req.query.code);
-    if (!sa) return res.status(404).json({ message: 'Invalid or inactive super agent code' });
-    res.json({ name: sa.name, superAgentCode: sa.superAgentCode });
+    if (!sa) return res.status(404).json({ message: 'Invalid or inactive super agent or small agency code' });
+    res.json({ name: sa.name, ...companyOf(sa), superAgentCode: sa.superAgentCode, partnerType: sa.isSmallAgency ? 'small_agency' : 'super_agent' });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -165,26 +190,31 @@ exports.lookup = async (req, res) => {
 
 /**
  * POST /api/super-agent/join  (agent)
- * Body: { code }. Attaches the agent instantly; leads they submit from now on
- * earn this super agent its differ. Already-submitted leads are unchanged.
+ * Body: { code, partnerType } (partnerType = what the page showed; the app in the stores
+ * sends none and promises that the own commission stays, which a small agency can change).
+ * Attaches the agent instantly; leads they submit from now on earn this super agent its
+ * differ. Already-submitted leads are unchanged.
  * Response: { superAgent: { _id, name, superAgentCode } }
  */
 exports.join = async (req, res) => {
   try {
     const blocked = joinBlockReason(req.user);
     if (blocked) return res.status(400).json({ message: blocked });
-    if (!String(req.body.code || '').trim()) return res.status(400).json({ message: 'Enter a super agent code' });
+    if (!String(req.body.code || '').trim()) return res.status(400).json({ message: 'Enter a super agent or small agency code' });
     const sa = await findJoinableSuperAgent(req.body.code);
-    if (!sa) return res.status(404).json({ message: 'Invalid or inactive super agent code' });
+    if (!sa) return res.status(404).json({ message: 'Invalid or inactive super agent or small agency code' });
+    if (sa.isSmallAgency && req.body.partnerType !== 'small_agency') {
+      return res.status(400).json({ message: 'This code belongs to a small agency. Please update the app or use the website to join it.' });
+    }
 
     // Conditional update so two quick requests can't attach to two super agents
     const updated = await User.findOneAndUpdate(
       { _id: req.user._id, role: 'agent', isSuperAgent: { $ne: true }, superAgent: null, agency: null },
-      { $set: { superAgent: sa._id } },
+      { $set: { superAgent: sa._id, returnToSmallAgency: null } },
       { new: true }
     );
-    if (!updated) return res.status(400).json({ message: 'You are already attached to a super agent' });
-    res.json({ superAgent: { _id: sa._id, name: sa.name, superAgentCode: sa.superAgentCode } });
+    if (!updated) return res.status(400).json({ message: 'You are already attached to a super agent or small agency' });
+    res.json({ superAgent: { _id: sa._id, name: sa.name, ...companyOf(sa), superAgentCode: sa.superAgentCode, isSmallAgency: !!sa.isSmallAgency } });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

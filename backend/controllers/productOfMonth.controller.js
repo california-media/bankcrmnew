@@ -3,6 +3,7 @@ const ProductOfMonth = require('../models/ProductOfMonth');
 const CardProduct = require('../models/CardProduct');
 const LoanProduct = require('../models/LoanProduct');
 const AccountProduct = require('../models/AccountProduct');
+const { overlayProducts } = require('../services/smallAgency.service');
 
 const MAX_ITEMS = 6;
 const MAX_TAGLINE = 80;
@@ -39,14 +40,14 @@ const shapeAgentProduct = (p) => {
   return out;
 };
 
-// Load products per type, keyed by id string.
-async function loadProducts(items, select) {
+// Load products per type, keyed by id string. With `user`, with the amounts that person earns.
+async function loadProducts(items, select, user = null) {
   const map = {};
   await Promise.all(TYPES.map(async (type) => {
     const ids = items.filter((i) => i.productType === type).map((i) => i.product);
     if (!ids.length) return;
     const docs = await MODELS[type].find({ _id: { $in: ids } }).select(select(type)).populate('bank', 'name logo').lean();
-    docs.forEach((d) => { map[`${type}:${d._id}`] = d; });
+    (await overlayProducts(docs, type, user)).forEach((d) => { map[`${type}:${d._id}`] = d; });
   }));
   return map;
 }
@@ -112,7 +113,7 @@ exports.getForAgent = async (req, res) => {
   try {
     const doc = await ProductOfMonth.getSingleton();
     const items = doc.items.map((i) => ({ productType: i.productType, product: i.product, tagline: i.tagline || '' }));
-    const map = await loadProducts(items, (type) => AGENT_FIELDS[type]);
+    const map = await loadProducts(items, (type) => AGENT_FIELDS[type], req.user);
     const out = items
       .map((i) => {
         const p = map[`${i.productType}:${i.product}`];

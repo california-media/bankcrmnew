@@ -5,12 +5,9 @@ const CardProduct       = require('../models/CardProduct');
 const LoanProduct       = require('../models/LoanProduct');
 const FeaturedProduct   = require('../models/FeaturedProduct');
 const AccountProduct    = require('../models/AccountProduct');
-const EmployeeStatus    = require('../models/EmployeeStatus');
-const { resolveActiveSuperAgentId } = require('../utils/superAgent');
 const { withLeadNumber } = require('../utils/leadRedirectUrl');
 const { getCached, setCached } = require('../utils/publicCardCache');
-const commissionService = require('../services/commission.service');
-const waba              = require('../services/waba.service');
+const { findOwnReferral, saveReferralLead } = require('../services/referralLead.service');
 
 /**
  * GET /api/public/ref/:code
@@ -58,11 +55,10 @@ exports.draftReferral = async (req, res) => {
       commissionStatus: 'none',
     };
 
-    let lead;
-    if (leadId) {
-      lead = await Lead.findByIdAndUpdate(leadId, { $set: fields }, { new: true });
-    }
-    if (!lead) {
+    let lead = await findOwnReferral(agent, leadId, fields.phone);
+    if (lead?.status === 'draft') {
+      await Lead.updateOne({ _id: lead._id, status: 'draft' }, { $set: fields });
+    } else if (!lead) {
       fields.status = 'draft';
       lead = await Lead.create(fields);
     }
@@ -81,130 +77,9 @@ exports.submitReferral = async (req, res) => {
     const agent = await User.findOne({ referralCode: req.params.code.toUpperCase(), role: 'agent', isActive: true });
     if (!agent) return res.status(404).json({ message: 'Invalid referral link' });
 
-    const {
-      customerName, phone, email, salary, nationality, city, visaType,
-      companyName, jobTitle, yearsOfExperience, notes,
-      productType, cardProduct, loanProduct, loanType, loanAmount, accountProduct,
-    } = req.body;
-    if (!customerName || !phone) return res.status(400).json({ message: 'Name and phone are required' });
-    if (!email) return res.status(400).json({ message: 'Email is required' });
-    if (salary == null) return res.status(400).json({ message: 'Monthly salary is required' });
-
-    const leadData = {
-      customerName: customerName.trim(),
-      phone: phone.trim(),
-      email: email.trim(),
-      customerSalary: Number(salary),
-      nationality: nationality || undefined,
-      city: city || undefined,
-      visaType: visaType || undefined,
-      companyName: companyName?.trim() || undefined,
-      jobTitle: jobTitle?.trim() || undefined,
-      yearsOfExperience: yearsOfExperience != null ? Number(yearsOfExperience) : undefined,
-      notes: notes?.trim() || undefined,
-      productType: productType || 'credit_card',
-      agent: agent._id,
-      isReferral: true,
-      status: 'submitted',
-      commissionStatus: 'none',
-    };
-
-    let redirectUrl = null;
-    // Per-product WhatsApp consent toggle — defaults true (send) unless the
-    // chosen product explicitly has it off.
-    let productSendConsent = true;
-    if (productType === 'loan') {
-      let loanCategory;
-      if (loanProduct) {
-        leadData.loanProduct = loanProduct;
-        const loan = await LoanProduct.findById(loanProduct).select('bank agency redirectUrl redirectActive loanCategory sendConsent').lean();
-        if (loan?.bank)   leadData.bank   = loan.bank;
-        if (loan?.agency) leadData.agency = loan.agency;
-        if (loan?.redirectActive && loan?.redirectUrl) redirectUrl = loan.redirectUrl;
-        loanCategory = loan?.loanCategory;
-        productSendConsent = loan?.sendConsent !== false;
-      }
-      // Fall back to the product's own category for the categories with
-      // exactly one valid loanType (this public form has no loanType field).
-      leadData.loanType = loanType || (['pos_loan', 'auto_loan'].includes(loanCategory) ? loanCategory : undefined);
-      if (loanAmount) leadData.loanAmount = Number(loanAmount);
-    } else if (productType === 'account') {
-      // Account type always comes from the chosen product's own category
-      // (business/current/savings), never from the client's input.
-      if (accountProduct) {
-        const account = await AccountProduct.findById(accountProduct).select('bank agency redirectUrl redirectActive accountCategory sendConsent').lean();
-        if (!account) return res.status(400).json({ message: 'Selected account product was not found' });
-        leadData.accountProduct = accountProduct;
-        leadData.accountType = `${account.accountCategory}_account`;
-        if (account.bank)   leadData.bank   = account.bank;
-        if (account.agency) leadData.agency = account.agency;
-        if (account.redirectActive && account.redirectUrl) redirectUrl = account.redirectUrl;
-        productSendConsent = account.sendConsent !== false;
-      }
-    } else {
-      if (cardProduct) {
-        leadData.cardProduct = cardProduct;
-        const card = await CardProduct.findById(cardProduct).select('bank agency redirectUrl redirectActive sendConsent commissionBrackets').lean();
-        const cardMinSalary = commissionService.salaryBelowCardMinimum(card?.commissionBrackets, leadData.customerSalary);
-        if (cardMinSalary != null) return res.status(400).json({ message: `Your salary is below this card's minimum of AED ${cardMinSalary.toLocaleString()}` });
-        if (card?.bank)   leadData.bank   = card.bank;
-        if (card?.agency) leadData.agency = card.agency;
-        if (card?.redirectActive && card?.redirectUrl) redirectUrl = card.redirectUrl;
-        productSendConsent = card?.sendConsent !== false;
-      }
-    }
-
-    // Consent: auto-confirm if redirect active, else set Sent and send WhatsApp
-    // (only when the product hasn't had consent sending turned off)
-    if (redirectUrl) {
-      const confirmedConsent = await EmployeeStatus.findOne({ statusType: 'whatsapp_consent', label: 'Confirmed' }).select('_id').lean();
-      if (confirmedConsent) leadData.consentStatus = confirmedConsent._id;
-    } else if (productSendConsent) {
-      const sentConsent = await EmployeeStatus.findOne({ label: /^sent$/i, statusType: 'whatsapp_consent', isActive: true }).select('_id').lean();
-      if (sentConsent) leadData.consentStatus = sentConsent._id;
-    }
-
-    leadData.superAgent = await resolveActiveSuperAgentId(agent);
-    // A draft saved earlier keeps the commission rules it was created with
-    const draft = req.body.leadId ? await Lead.findById(req.body.leadId).select('commissionRuleVersion').lean() : null;
-    const { receivable, payable } = await commissionService.resolveCommissions({
-      ...leadData,
-      commissionRuleVersion: draft ? draft.commissionRuleVersion : commissionService.CURRENT_COMMISSION_RULE_VERSION,
-    });
-    leadData.grossCommission = receivable;
-    leadData.commission = payable;
-    leadData.status = 'submitted';
-
-    let lead;
-    if (req.body.leadId) {
-      const existing = await Lead.findById(req.body.leadId).select('leadNumber').lean();
-      if (existing && !existing.leadNumber) {
-        const agentDoc = await User.findByIdAndUpdate(agent._id, { $inc: { leadCount: 1 } }, { new: true, select: 'leadCount' });
-        const agentShortId = String(agent._id).slice(-6).toUpperCase();
-        const seq = String(agentDoc.leadCount).padStart(4, '0');
-        leadData.leadNumber = `LD-${agentShortId}-${seq}`;
-      }
-      lead = await Lead.findById(req.body.leadId);
-      if (lead) {
-        Object.assign(lead, leadData);
-        await lead.save();
-      }
-    }
-    if (!lead) {
-      const agentDoc = await User.findByIdAndUpdate(agent._id, { $inc: { leadCount: 1 } }, { new: true, select: 'leadCount' });
-      const agentShortId = String(agent._id).slice(-6).toUpperCase();
-      const seq = String(agentDoc.leadCount).padStart(4, '0');
-      leadData.leadNumber = `LD-${agentShortId}-${seq}`;
-      lead = await Lead.create(leadData);
-    }
-
-    if (!redirectUrl && productSendConsent) {
-      waba.sendConsentMessage({ phone: lead.phone, externalLeadId: lead.leadNumber || lead._id, customerName: lead.customerName, productType: lead.productType })
-        .then((r) => { if (r.error || r.skipped) console.log('[WABA]', r); })
-        .catch(() => {});
-    }
-
-    res.status(201).json({ message: 'Lead submitted successfully', redirectUrl: withLeadNumber(redirectUrl, lead) });
+    const { error, lead, redirectUrl } = await saveReferralLead({ agent, body: req.body });
+    if (error) return res.status(400).json({ message: error });
+    res.status(201).json({ message: 'Lead submitted successfully', redirectUrl });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -559,6 +434,13 @@ exports.submitWebLoanApply = async (req, res) => {
   }
 };
 
+// Commission money (receivable/payable/agencyOverride) stays private: public loan
+// and account pages only need the salary of a level.
+const withPublicLevels = (product) => ({
+  ...product,
+  commissionBrackets: (product.commissionBrackets || []).map(({ minimumSalary }) => ({ minimumSalary })),
+});
+
 exports.getPublicLoanProducts = async (req, res) => {
   try {
     // referralOnly bypasses websiteVisible on purpose — referral-form
@@ -570,7 +452,7 @@ exports.getPublicLoanProducts = async (req, res) => {
       .populate({ path: 'bank', select: 'name code logo isActive' })
       .select('name productImage loanCategory commissionBrackets bank benefits feesEligibility interestRateRange minSalary maxLoanAmount maxTenure keyNotes rateMin rateMax rateType rateBasis salaryTransferRequired tags processingFee earlySettlement lateFee maxAmountNote maxAmountNum disclosedNote source sourceLabel tenureMaxMonths loanType minTurnover collateralRequired minPosHistoryMonths redirectUrl redirectActive referralVisible')
       .lean();
-    res.json(loans.filter(l => l.bank?.isActive !== false));
+    res.json(loans.filter(l => l.bank?.isActive !== false).map(withPublicLevels));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -587,7 +469,7 @@ exports.getPublicAccountProducts = async (req, res) => {
       .populate({ path: 'bank', select: 'name code logo isActive' })
       .select('name productImage accountCategory commissionBrackets bank benefits feesEligibility minBalance monthlyFee interestRate rateMin rateMax keyNotes tags type digitalOnboarding multiCurrency salaryTransferRequired freeTransactions fallBelowFee payoutFrequency redirectUrl redirectActive')
       .lean();
-    res.json(accounts.filter(a => a.bank?.isActive !== false));
+    res.json(accounts.filter(a => a.bank?.isActive !== false).map(withPublicLevels));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

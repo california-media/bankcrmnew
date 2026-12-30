@@ -43,15 +43,43 @@ const takenEmailMessage = (user) => (user.isDeleted ? DELETED_EMAIL_MESSAGE : 'E
 // Called whenever a super agent goes inactive. Leads already submitted keep
 // the super agent (locked on the lead); from now on their sub-agents belong to
 // MySilah directly, so new leads earn the super agent nothing.
-const releaseSubAgents = async (superAgentId) =>
-  User.updateMany({ superAgent: superAgentId }, { $set: { superAgent: null } });
+// `comeBack` (a small agency switched off by admin): each agent remembers it, see
+// bringBackSubAgents. Returns the ids of the agents then.
+const releaseSubAgents = async (superAgentId, { comeBack = false } = {}) => {
+  if (!comeBack) return User.updateMany({ superAgent: superAgentId }, { $set: { superAgent: null } });
+  const agents = await User.find({ superAgent: superAgentId }).select('_id').lean();
+  await User.updateMany({ superAgent: superAgentId }, { $set: { superAgent: null, returnToSmallAgency: superAgentId } });
+  return agents.map((a) => a._id);
+};
 
-// The super agent a newly submitted lead should be attached to: only if the
-// submitting agent still has one AND that super agent is currently active.
-const resolveActiveSuperAgentId = async (agentUser) => {
-  if (!agentUser?.superAgent) return null;
-  const sa = await User.findOne({ _id: agentUser.superAgent, isSuperAgent: true, isActive: true }).select('_id').lean();
-  return sa ? sa._id : null;
+// A small agency is switched on again: its agents come back, except those who have
+// another partner or a processing agency by now, or deleted their account.
+// Returns the ids of the ones that came back.
+const bringBackSubAgents = async (smallAgencyId) => {
+  const waiting = {
+    returnToSmallAgency: smallAgencyId, role: 'agent', superAgent: null, agency: null,
+    isSuperAgent: { $ne: true }, isDeleted: { $ne: true },
+  };
+  const agents = await User.find(waiting).select('_id').lean();
+  await User.updateMany(waiting, { $set: { superAgent: smallAgencyId, returnToSmallAgency: null } });
+  await forgetReturnTo(smallAgencyId);
+  return agents.map((a) => a._id);
+};
+const forgetReturnTo = async (smallAgencyId) =>
+  User.updateMany({ returnToSmallAgency: smallAgencyId }, { $set: { returnToSmallAgency: null } });
+
+// Whose lead a newly submitted lead of this agent is. `superAgent`: the agent's
+// partner, only while that one is active. `smallAgency`: that partner when it is a
+// small agency, or the submitter when the small agency sends the lead itself.
+// `agentUser` needs role, superAgent and isSmallAgency.
+const NO_PARTNER = { superAgent: null, smallAgency: null };
+const resolvePartner = async (agentUser) => {
+  if (agentUser?.role !== 'agent') return NO_PARTNER;
+  if (agentUser.isSmallAgency) return { superAgent: null, smallAgency: agentUser._id };
+  if (!agentUser.superAgent) return NO_PARTNER;
+  const partner = await User.findOne({ _id: agentUser.superAgent, isSuperAgent: true, isActive: true }).select('_id isSmallAgency').lean();
+  if (!partner) return NO_PARTNER;
+  return { superAgent: partner._id, smallAgency: partner.isSmallAgency ? partner._id : null };
 };
 
 module.exports = {
@@ -64,5 +92,7 @@ module.exports = {
   generateUniqueReferralCode,
   inactiveMessage,
   releaseSubAgents,
-  resolveActiveSuperAgentId,
+  bringBackSubAgents,
+  forgetReturnTo,
+  resolvePartner,
 };

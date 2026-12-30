@@ -6,6 +6,8 @@ const VolumeBonus = require('../models/VolumeBonus');
  */
 exports.list = async (req, res) => {
   try {
+    // A small agency has its own monthly slab bonus instead.
+    if (req.user?.isSmallAgency) return res.json([]);
     const bonuses = await VolumeBonus.find().sort({ threshold: 1 });
     res.json(bonuses);
   } catch (err) {

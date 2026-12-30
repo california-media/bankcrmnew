@@ -92,7 +92,10 @@ for (const [name, Model, file, extra] of [
 test('ensureLevelIds: gives ids to old levels, changes nothing else, and only while they are as read', async (t) => {
   const old = { _id: ID, commissionBrackets: [{ minimumSalary: 5000, payable: 50 }] };
   const seen = [];
-  t.mock.method(CardProduct, 'updateOne', async (f, u) => { seen.push([f, u]); return { matchedCount: 1 }; });
+  // The driver's own collection: Mongoose would add defaults (agencyOverride, annualFeeAmount)
+  // to the levels in the filter, and a level saved before those fields existed never matches.
+  t.mock.method(CardProduct.collection, 'updateOne', async (f, u) => { seen.push([f, u]); return { matchedCount: 1 }; });
+  t.mock.method(CardProduct, 'updateOne', async () => assert.fail('the filter must not go through Mongoose'));
   const p = await ensureLevelIds('credit_card', old);
   assert.deepEqual(seen[0][0], { _id: ID, commissionBrackets: [{ minimumSalary: 5000, payable: 50 }] });
   assert.deepEqual({ ...p.commissionBrackets[0], level: 'x' }, { minimumSalary: 5000, payable: 50, level: 'x' });

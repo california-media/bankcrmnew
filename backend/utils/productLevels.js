@@ -62,10 +62,11 @@ const ensureLevelIds = async (productType, product) => {
   if (levels.every((b) => b.level)) return product;
   const next = levels.map((b) => (b.level ? b : { ...b, level: newLevelId() }));
   const Model = productModel(productType);
-  const r = await Model.updateOne(
+  // Straight to the driver: Mongoose adds the schema's defaults to the levels in the
+  // filter, so levels saved before a field existed would never match.
+  const r = await Model.collection.updateOne(
     { _id: product._id, commissionBrackets: levels },
     { $set: { commissionBrackets: next } },
-    { timestamps: false },
   );
   if (r.matchedCount) return { ...product, commissionBrackets: next };
   return Model.findById(product._id).lean();

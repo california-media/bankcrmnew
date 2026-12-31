@@ -63,6 +63,43 @@ const sendInviteEmail = async ({ to, inviteUrl }) => {
   return { dev: false };
 };
 
+// To an agent created by a small agency: the link to set the password (7 days).
+const sendAgentInviteEmail = async ({ to, name, agencyName, inviteUrl }) => {
+  const t = await getMailer();
+  const subject = `${agencyName} added you to MySilah`;
+  const loginUrl = `${process.env.CLIENT_URL || 'http://localhost:5173'}/login`;
+  const html = `
+    <div style="font-family:sans-serif;max-width:560px;margin:0 auto;color:#1e293b;">
+      <div style="background:linear-gradient(135deg,#4c1d95,#6d28d9);padding:32px 36px;border-radius:12px 12px 0 0;">
+        <h1 style="margin:0;color:#fff;font-size:22px;font-weight:700;">MySilah</h1>
+        <p style="margin:6px 0 0;color:rgba(255,255,255,0.72);font-size:13px;">UAE Banking Referral Infrastructure</p>
+      </div>
+      <div style="background:#fff;padding:32px 36px;border:1px solid #e2e8f0;border-top:none;border-radius:0 0 12px 12px;">
+        <p style="font-size:16px;font-weight:600;margin:0 0 12px;">Hi ${escapeHtml(name || 'there')},</p>
+        <p style="font-size:14px;color:#475569;line-height:1.7;margin:0 0 20px;">
+          <strong>${escapeHtml(agencyName)}</strong> created an agent account for you on MySilah. Set your own password to start. Only you will know it.
+        </p>
+        <p style="text-align:center;margin:0 0 24px;">
+          <a href="${inviteUrl}" style="display:inline-block;padding:14px 32px;background:#6366f1;color:#fff;border-radius:10px;text-decoration:none;font-weight:700;font-size:15px;">Set your password</a>
+        </p>
+        <p style="font-size:13px;color:#94a3b8;margin:0 0 8px;">Or copy this link: ${inviteUrl}</p>
+        <p style="font-size:13px;color:#94a3b8;margin:0 0 8px;">The link works for <strong>7 days</strong>. After that, open <a href="${loginUrl}" style="color:#6d28d9;">${loginUrl}</a> and press "Forgot password".</p>
+        <p style="font-size:12px;color:#cbd5e1;margin:0;">If you don't know ${escapeHtml(agencyName)}, ignore this email.</p>
+      </div>
+    </div>
+  `;
+
+  if (!t) {
+    console.log('\n[DEV EMAIL — AGENT INVITE]');
+    console.log(`To: ${to}`);
+    console.log(`Invite URL: ${inviteUrl}\n`);
+    return { dev: true };
+  }
+
+  await t.transport.sendMail({ from: t.from, to, subject, html });
+  return { dev: false };
+};
+
 const sendInquiryNotification = async ({ name, email, phone, companyName, message, queryType }) => {
   const t = await getMailer();
   const to = process.env.INQUIRY_NOTIFY_EMAIL || process.env.ADMIN_EMAIL;
@@ -325,4 +362,4 @@ const sendWelcomeTestEmail = async ({ to, subject, bodyHtml, attachments }) => {
   await t.transport.sendMail({ from: t.from, to, ...msg, subject: `[Test] ${msg.subject}`, attachments: [LOGO_ATTACHMENT, ...welcomeAttachments(attachments)] });
 };
 
-module.exports = { sendInviteEmail, sendInquiryNotification, sendInquiryConfirmation, sendPasswordResetEmail, sendEmailVerification, sendInquiryReply, sendPartnerWelcomeEmail, sendWelcomeTestEmail, PARTNER_WELCOME_ASSETS };
+module.exports = { sendInviteEmail, sendAgentInviteEmail, sendInquiryNotification, sendInquiryConfirmation, sendPasswordResetEmail, sendEmailVerification, sendInquiryReply, sendPartnerWelcomeEmail, sendWelcomeTestEmail, PARTNER_WELCOME_ASSETS };

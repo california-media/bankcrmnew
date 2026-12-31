@@ -5,6 +5,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { registerAgent, clearError, sendOtp, verifyOtp, resetOtp, resetRegistrationPending, setOtpError } from '../store/slices/authSlice';
 import { validateUAELocalPhone, toFullUAEPhone } from '../utils/validatePhone';
+import { ACCOUNT_ERRORS } from '../utils/uaePassMessages';
 
 const API_BASE = import.meta.env.VITE_API_URL?.replace(/\/api$/, '') ;
 
@@ -21,6 +22,7 @@ const UAE_PASS_ERROR_MESSAGES = {
   cancelledOnMobile:'User cancelled the login.',
   account_deactivated: 'Your account has been deactivated. Kindly contact support for activation on support@mysilah.ae',
   account_not_active: 'Your account is not active yet. Please complete verification or wait for admin approval.',
+  ...ACCOUNT_ERRORS,
   unverified_user:  'You are not eligible to access this service. Your account is either not upgraded or you have a visitor account. Please contact MySilah to access the services.',
 };
 

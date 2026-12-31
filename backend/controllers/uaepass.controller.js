@@ -9,7 +9,7 @@ const coins = require('../services/coins.service');
 const { inviteStateOf, inviterFor } = require('../utils/uaepassInvite');
 const { accountStateOf, signupPrefill } = require('../utils/uaepassSignup');
 const { onDeviceStateOf, appClientStateOf, acrValuesFor, clientFor } = require('../utils/uaepassChannel');
-const { findLinkedAccount } = require('../utils/uaepassAccount');
+const { findLinkedAccount, emiratesIdOwner } = require('../utils/uaepassAccount');
 const {
   isAllowedAppRedirect,
   safeWebOrigin,
@@ -62,6 +62,19 @@ const appRedirectOf = (payload) => {
   return isAllowedAppRedirect(target) && isValidChallenge(payload.code_challenge) ? target : null;
 };
 
+// The end of the website's "Connect UAE PASS": back on the profile it was started from. `result`: linked, conflict
+// (this UAE PASS is on another account), cancelled, unverified or error.
+const linkResultUrl = (origin, payload, result) => `${origin}/${payload.role || 'agent'}/profile?uaepass=${result}`;
+// The website's "Connect" when it took longer than the state is valid (10 minutes). Nothing is connected: only the way
+// back to the profile is taken from it. Null for everything else, also for a state that we did not sign.
+const lateWebLink = (state) => {
+  try {
+    const payload = jwt.verify(state, process.env.JWT_SECRET, { ignoreExpiration: true });
+    return payload.action === 'link' && payload.exp * 1000 <= Date.now() && !appRedirectOf(payload) ? payload : null;
+  } catch { return null; }
+};
+const isCancelled = (error) => /cancel|access_denied/i.test(String(error));
+
 const getReturnPage = (req) => {
   try {
     const referer = req.headers.referer || req.headers.referrer || '';
@@ -94,7 +107,7 @@ exports.init = (req, res) => {
  */
 exports.linkInit = (req, res) => {
   const frontendUrl = getFrontendUrl(req);
-  const payload = { ctx: 'uaepass', action: 'link', userId: req.user._id.toString(), frontendUrl };
+  const payload = { ctx: 'uaepass', action: 'link', userId: req.user._id.toString(), role: req.user.role, frontendUrl };
   const state = jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: '10m' });
   res.redirect(buildAuthUrl(state, payload));
 };
@@ -110,6 +123,7 @@ exports.linkUrl = (req, res) => {
       ctx: 'uaepass',
       action: 'link',
       userId: req.user._id.toString(),
+      role: req.user.role,
       frontendUrl: getFrontendUrl(req),
       ...getAppState(req),
     };
@@ -188,7 +202,7 @@ exports.unlink = async (req, res) => {
  * Handles redirect from UAE Pass.
  * Detects login vs manual-link flow via the signed state payload.
  *
- * Auto-link priority (login flow): stored UUID → uaepassSub → emiratesId → email (utils/uaepassAccount.js)
+ * Auto-link priority (login flow): stored UUID → uaepassSub → emiratesId with phone or email → email (utils/uaepassAccount.js)
  */
 exports.callback = async (req, res) => {
   const { code, state, error, error_description } = req.query;
@@ -233,6 +247,9 @@ exports.callback = async (req, res) => {
   const { origin: errorOrigin, returnPage: errorReturnPage, payload: verifiedState } = state
     ? resolveState(state)
     : { origin: FRONTEND_URL, returnPage: 'register', payload: null };
+  const isLinkAction = verifiedState?.action === 'link';
+  const late = lateWebLink(state);
+  if (late) return finish(null, linkResultUrl(safeWebOrigin(late.frontendUrl, FRONTEND_URL), late, 'error'));
 
   if (error) {
     // Only the error code: UAE PASS API data is not logged (UAE PASS assessment checklist).
@@ -246,12 +263,18 @@ exports.callback = async (req, res) => {
     }
     return finish(
       verifiedState,
-      `${errorOrigin}/${errorReturnPage}?uaepass_error=${encodeURIComponent(frontendError)}`,
+      isLinkAction
+        ? linkResultUrl(errorOrigin, verifiedState, isCancelled(error) ? 'cancelled' : 'error')
+        : `${errorOrigin}/${errorReturnPage}?uaepass_error=${encodeURIComponent(frontendError)}`,
       { uaepass_error: frontendError }
     );
   }
   if (!code || !state) {
-    return finish(verifiedState, `${FRONTEND_URL}/register?uaepass_error=missing_params`, { uaepass_error: 'missing_params' });
+    return finish(
+      verifiedState,
+      isLinkAction ? linkResultUrl(errorOrigin, verifiedState, 'error') : `${FRONTEND_URL}/register?uaepass_error=missing_params`,
+      { uaepass_error: 'missing_params' }
+    );
   }
 
   let statePayload;
@@ -263,8 +286,6 @@ exports.callback = async (req, res) => {
     // Unverifiable state: never trust its app_redirect — web only.
     return finish(null, `${FRONTEND_URL}/register?uaepass_error=invalid_state`, { uaepass_error: 'invalid_state' });
   }
-
-  const isLinkAction = statePayload.action === 'link';
 
   try {
     // Exchange authorization code for access token, with the client the authorize URL used.
@@ -302,7 +323,7 @@ exports.callback = async (req, res) => {
       console.error('[UAE Pass] token exchange failed — status:', tokenRes.status, '| error:', errCode || 'unknown');
       return finish(
         statePayload,
-        isLinkAction ? `${frontendUrl}/settings?uaepass=error` : `${frontendUrl}/register?uaepass_error=token_failed`,
+        isLinkAction ? linkResultUrl(frontendUrl, statePayload, 'error') : `${frontendUrl}/register?uaepass_error=token_failed`,
         isLinkAction ? { uaepass: 'error' } : { uaepass_error: 'token_failed' }
       );
     }
@@ -317,7 +338,7 @@ exports.callback = async (req, res) => {
     if (!infoRes.ok) {
       return finish(
         statePayload,
-        isLinkAction ? `${frontendUrl}/settings?uaepass=error` : `${frontendUrl}/register?uaepass_error=userinfo_failed`,
+        isLinkAction ? linkResultUrl(frontendUrl, statePayload, 'error') : `${frontendUrl}/register?uaepass_error=userinfo_failed`,
         isLinkAction ? { uaepass: 'error' } : { uaepass_error: 'userinfo_failed' }
       );
     }
@@ -328,7 +349,11 @@ exports.callback = async (req, res) => {
 
     const userType   = info.userType || '';
     if (userType === 'SOP1') {
-      return finish(statePayload, `${errorOrigin}/${errorReturnPage}?uaepass_error=unverified_user`, { uaepass_error: 'unverified_user' });
+      return finish(
+        statePayload,
+        isLinkAction ? linkResultUrl(frontendUrl, statePayload, 'unverified') : `${errorOrigin}/${errorReturnPage}?uaepass_error=unverified_user`,
+        { uaepass_error: 'unverified_user' }
+      );
     }
 
     const sub        = info.sub;
@@ -343,13 +368,14 @@ exports.callback = async (req, res) => {
     // ── MANUAL LINK FLOW (scenarios 1.1.2, 1.1.3, 1.2.2, 1.2.3) ─────────────
     if (isLinkAction) {
       const targetUser = await User.findById(statePayload.userId);
-      if (!targetUser) return finish(statePayload, `${frontendUrl}/settings?uaepass=error`, { uaepass: 'error' });
+      if (!canSignIn(targetUser)) return finish(statePayload, linkResultUrl(frontendUrl, statePayload, 'error'), { uaepass: 'error' });
 
-      // Conflict: this UAE Pass sub already linked to a different account
-      const conflict = await User.findOne({ uaepassSub: sub });
-      if (conflict && conflict._id.toString() !== targetUser._id.toString()) {
-        return finish(statePayload, `${frontendUrl}/settings?uaepass=conflict`, { uaepass: 'conflict' });
-      }
+      // Conflict: this UAE PASS (its sub or its UUID) is already on a different account. An Emirates ID that is only
+      // typed there proves nothing and does not stop its real owner.
+      const others = { _id: { $ne: targetUser._id } };
+      const onAnother = async () => (await User.findOne({ uaepassSub: sub, ...others })) || (uuid && (await User.findOne({ uaepassUuid: uuid, ...others })));
+      const conflict = () => finish(statePayload, linkResultUrl(frontendUrl, statePayload, 'conflict'), { uaepass: 'conflict' });
+      if (await onAnother()) return conflict();
 
       const updates = { uaepassSub: sub, uaepassUuid: uuid };
       if (name        && name !== targetUser.name)                    updates.name         = name;
@@ -357,14 +383,20 @@ exports.callback = async (req, res) => {
       if (emiratesId  && emiratesId !== targetUser.emiratesId)        updates.emiratesId   = emiratesId;
       if (nationality && nationality !== targetUser.nationality)      updates.nationality  = nationality;
       if (title       && title !== targetUser.uaepassTitle)           updates.uaepassTitle = title;
+      const before = Object.fromEntries(Object.keys(updates).map((field) => [field, targetUser[field] ?? null]));
       await User.findByIdAndUpdate(targetUser._id, { $set: updates });
-      return finish(statePayload, `${frontendUrl}/settings?uaepass=linked`, { uaepass: 'linked' });
+      // Another account connected the same UAE PASS at the same moment: this one is put back as it was.
+      if (await onAnother()) {
+        await User.findByIdAndUpdate(targetUser._id, { $set: before });
+        return conflict();
+      }
+      return finish(statePayload, linkResultUrl(frontendUrl, statePayload, 'linked'), { uaepass: 'linked' });
     }
 
     // ── LOGIN FLOW (scenarios 1.1.1, 1.2.1, 1.3.1) ───────────────────────────
-    // Auto-link priority: stored UUID → UAE PASS sub → Emirates ID → email (scenarios 1.1.1, 1.1.3;
-    // UAE PASS assessment checklist, Account Linking Scenarios).
-    let agent = await findLinkedAccount(User, { uuid, sub, emiratesId, email });
+    // Auto-link priority: stored UUID → UAE PASS sub → Emirates ID with the same phone or email → email (scenarios
+    // 1.1.1, 1.1.3; UAE PASS assessment checklist, Account Linking Scenarios).
+    let agent = await findLinkedAccount(User, { uuid, sub, emiratesId, email, phone });
 
     if (agent) {
       // Deleted / deactivated / not-yet-approved accounts must not get in via UAE Pass either.
@@ -385,6 +417,14 @@ exports.callback = async (req, res) => {
       if (Object.keys(updates).length) await User.findByIdAndUpdate(agent._id, { $set: updates });
       const token = signAuthToken(agent);
       return await finishWithExchange(statePayload, { token }, `${frontendUrl}/auth/uaepass/callback?token=${token}`);
+    }
+
+    // The Emirates ID is on an account, but nothing else shows that it is this person's: no way in, and no second
+    // account. They sign in with email and password and connect UAE PASS in the profile.
+    const owner = await emiratesIdOwner(User, emiratesId);
+    if (owner) {
+      const [code, page] = owner.isDeleted ? ['account_deleted', errorReturnPage] : ['emirates_id_used', 'login'];
+      return finish(statePayload, `${errorOrigin}/${page}?uaepass_error=${code}`, { uaepass_error: code });
     }
 
     // New user — no email from UAE Pass (or a Super Referral Partner sign-up) → prefill register form
@@ -429,7 +469,7 @@ exports.callback = async (req, res) => {
     console.error('[UAE Pass callback]', err.message);
     return finish(
       statePayload,
-      isLinkAction ? `${frontendUrl}/settings?uaepass=error` : `${frontendUrl}/register?uaepass_error=server_error`,
+      isLinkAction ? linkResultUrl(frontendUrl, statePayload, 'error') : `${frontendUrl}/register?uaepass_error=server_error`,
       isLinkAction ? { uaepass: 'error' } : { uaepass_error: 'server_error' }
     );
   }

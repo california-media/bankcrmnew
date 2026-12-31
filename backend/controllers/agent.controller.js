@@ -2,6 +2,7 @@ const User = require('../models/User');
 const { resolveAgencyId } = require('../middleware/auth.middleware');
 const { generateReferralCode } = require('../utils/token');
 const { sendPartnerWelcome } = require('../services/partnerWelcome.service');
+const { WITHOUT_SECRETS, withoutSecrets } = require('../utils/secretFields');
 
 /**
  * POST /api/agents  (agency)
@@ -38,9 +39,7 @@ exports.create = async (req, res) => {
     });
     sendPartnerWelcome(agent).catch(() => {});
 
-    const sanitized = agent.toObject();
-    delete sanitized.password;
-    res.status(201).json(sanitized);
+    res.status(201).json(withoutSecrets(agent));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -53,7 +52,7 @@ exports.create = async (req, res) => {
 exports.list = async (req, res) => {
   try {
     const agents = await User.find({ agency: resolveAgencyId(req.user), role: 'agent' })
-      .select('-password')
+      .select(WITHOUT_SECRETS)
       .sort({ createdAt: -1 });
     res.json(agents);
   } catch (err) {
@@ -79,9 +78,7 @@ exports.update = async (req, res) => {
     if (phone !== undefined) agent.phone = phone;
     await agent.save();
 
-    const sanitized = agent.toObject();
-    delete sanitized.password;
-    res.json(sanitized);
+    res.json(withoutSecrets(agent));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

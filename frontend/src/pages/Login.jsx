@@ -3,6 +3,7 @@ import { Form, Input, Button, Alert, Grid } from 'antd';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { login, clearError } from '../store/slices/authSlice';
+import { ACCOUNT_ERRORS } from '../utils/uaePassMessages';
 
 const UAE_PASS_ERROR_MESSAGES = {
   invalid_state:    'Something went wrong during the login, please try again later!',
@@ -17,6 +18,7 @@ const UAE_PASS_ERROR_MESSAGES = {
   cancelledOnMobile:'User cancelled the login.',
   account_deactivated: 'Your account has been deactivated. Kindly contact support for activation on support@mysilah.ae',
   account_not_active: 'Your account is not active yet. Please complete verification or wait for admin approval.',
+  ...ACCOUNT_ERRORS,
   unverified_user:  'You are not eligible to access this service. Your account is either not upgraded or you have a visitor account. Please contact MySilah to access the services.',
 };
 

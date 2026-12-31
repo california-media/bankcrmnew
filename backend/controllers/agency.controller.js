@@ -1,4 +1,5 @@
 const User = require('../models/User');
+const { WITHOUT_SECRETS } = require('../utils/secretFields');
 const { generateInviteToken } = require('../utils/token');
 const { sendInviteEmail } = require('../utils/email');
 
@@ -59,7 +60,7 @@ exports.create = async (req, res) => {
 exports.list = async (req, res) => {
   try {
     const agencies = await User.find({ role: 'agency' })
-      .select('-password -inviteToken -inviteTokenExpires')
+      .select(WITHOUT_SECRETS)
       .sort({ createdAt: -1 });
     res.json(agencies);
   } catch (err) {

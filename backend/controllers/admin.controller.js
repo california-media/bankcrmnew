@@ -8,12 +8,16 @@ const SmallAgencySlab = require('../models/SmallAgencySlab');
 const SlabBonusPayout = require('../models/SlabBonusPayout');
 const {
   releaseSubAgents, bringBackSubAgents, forgetReturnTo, generateSuperAgentCode, superAgentBlockReason, movableInvites,
+  closeAgentInvite,
 } = require('../utils/superAgent');
 const { createAndEmit } = require('../utils/notify');
 const { sendPartnerWelcome } = require('../services/partnerWelcome.service');
 const { stillPaid } = require('../services/commission.service');
+const { tellMove } = require('../services/agencyAgents.service');
+const { WITHOUT_SECRETS } = require('../utils/secretFields');
 
 const CHANGED_MESSAGE = 'This agent was changed at the same moment. Please reload the page and try again.';
+const SMALL_AGENCY_AGENTS_MESSAGE = 'Only the super admin can add an agent to a small agency or remove one';
 
 // A clawed-back lead keeps status 'approved'/'disbursed' but no longer counts as one.
 // Aggregation form: true when clawedBackAt is missing or null.
@@ -50,7 +54,7 @@ const SMALL_AGENCIES = { role: 'agent', isSmallAgency: true };
 const listAgentsWhere = (filter) => async (req, res) => {
   try {
     const agents = await User.find(filter)
-      .select('-password -inviteToken -inviteTokenExpires')
+      .select(WITHOUT_SECRETS)
       .populate('referredBy', 'name email referralCode')
       .populate('agency', 'name email')
       .populate('superAgent', 'name companyName email superAgentCode isSmallAgency')
@@ -196,7 +200,7 @@ exports.overview = async (req, res) => {
 exports.getAgent = async (req, res) => {
   try {
     const agent = await User.findOne({ _id: req.params.id, role: 'agent' })
-      .select('-password -inviteToken -inviteTokenExpires')
+      .select(WITHOUT_SECRETS)
       .populate('referredBy', 'name email referralCode')
       .populate('superAgent', 'name companyName email superAgentCode isSmallAgency')
       .select('+superAgentMadeBy')
@@ -250,7 +254,8 @@ exports.createAgent = async (req, res) => {
     if (superAgentCode && String(superAgentCode).trim()) {
       const sa = await User.findOne({ superAgentCode: String(superAgentCode).trim().toUpperCase(), isSuperAgent: true, isActive: true });
       if (!sa) return res.status(400).json({ message: 'Invalid or inactive super agent or small agency code' });
-      superAgent = sa._id;
+      if (sa.isSmallAgency && req.user.adminScope) return res.status(403).json({ message: SMALL_AGENCY_AGENTS_MESSAGE });
+      superAgent = sa;
     }
 
     const agent = await User.create({
@@ -261,9 +266,10 @@ exports.createAgent = async (req, res) => {
       role: 'agent',
       isActive: true,
       referralCode: generateReferralCode(),
-      ...(superAgent ? { superAgent } : {}),
+      ...(superAgent ? { superAgent: superAgent._id } : {}),
     });
     sendPartnerWelcome(agent).catch(() => {});
+    if (superAgent?.isSmallAgency) await tellMove({ agent, from: null, to: superAgent, by: req.user._id });
 
     res.status(201).json({ user: sanitizeAgent(agent) });
   } catch (err) {
@@ -303,16 +309,23 @@ exports.updateAgent = async (req, res) => {
         const sa = await User.findOne({ superAgentCode: String(superAgentCode).trim().toUpperCase(), isSuperAgent: true, isActive: true });
         if (!sa) return res.status(400).json({ message: 'Invalid or inactive super agent or small agency code' });
         agent.superAgent = sa._id;
-        // Not when another admin made this agent a super agent since it was loaded.
-        agent.$where = { isSuperAgent: { $ne: true } };
       }
     }
     // A lead of an agent under both would have two partners to pay.
     if (agent.agency && agent.superAgent && await User.exists({ _id: agent.superAgent, isSmallAgency: true })) {
       return res.status(400).json({ message: 'An agent can have only one: a processing agency or a small agency. Remove one of them first.' });
     }
-    // Admin gave the agent another partner: it does not go back to a small agency that is switched on again.
-    if ([agent.superAgent, agent.agency].some((x, i) => String(x || '') !== partnerBefore[i])) agent.returnToSmallAgency = null;
+    const [superAgentMoved, agencyMoved] = [agent.superAgent, agent.agency].map((x, i) => String(x || '') !== partnerBefore[i]);
+    if (superAgentMoved || agencyMoved) {
+      // Admin gave the agent another partner: it does not go back to a small agency that is switched on again.
+      agent.returnToSmallAgency = null;
+      // Not when another admin gave this agent a partner or made it a super agent since it was loaded.
+      agent.$where = { isSuperAgent: agent.isSuperAgent ? true : { $ne: true }, superAgent: partnerBefore[0] || null, agency: partnerBefore[1] || null };
+    }
+    const partnerOf = (id) => (id ? User.findById(id).select('name companyName email isSmallAgency').lean() : null);
+    const [from, to] = superAgentMoved ? await Promise.all([partnerOf(partnerBefore[0]), partnerOf(agent.superAgent)]) : [];
+    const smallAgencyMove = !!(from?.isSmallAgency || to?.isSmallAgency);
+    if (smallAgencyMove && req.user.adminScope) return res.status(403).json({ message: SMALL_AGENCY_AGENTS_MESSAGE });
     if (email) {
       const lower = email.toLowerCase();
       const conflict = await User.findOne({ email: lower, _id: { $ne: agent._id } });
@@ -336,6 +349,7 @@ exports.updateAgent = async (req, res) => {
       };
     }
     await agent.save();
+    if (smallAgencyMove) await tellMove({ agent, from, to, by: req.user._id });
     res.json({ user: sanitizeAgent(agent) });
   } catch (err) {
     if (err instanceof mongoose.Error.DocumentNotFoundError) return res.status(409).json({ message: CHANGED_MESSAGE });
@@ -414,6 +428,7 @@ exports.resetAgentPassword = async (req, res) => {
     if (!agent) return res.status(404).json({ message: 'Agent not found' });
 
     agent.password = password;
+    closeAgentInvite(agent);
     await agent.save();
     res.json({ ok: true });
   } catch (err) {
@@ -502,7 +517,7 @@ exports.listPendingAgencies = async (req, res) => {
   try {
     const filter = { super: SUPER_AGENTS, small: SMALL_AGENCIES }[req.query.type] || { role: 'agency' };
     const agencies = await User.find({ ...filter, registrationStatus: 'pending' })
-      .select('-password -inviteToken -inviteTokenExpires')
+      .select(WITHOUT_SECRETS)
       .sort({ createdAt: -1 });
     res.json(agencies);
   } catch (err) {

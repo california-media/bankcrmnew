@@ -1,26 +1,38 @@
 import { useEffect, useState } from 'react';
-import { Table, Tag, Row, Col, Typography, Button, message, Alert } from 'antd';
-import { CopyOutlined } from '@ant-design/icons';
+import { Table, Tag, Row, Col, Typography, Button, message, Alert, Popconfirm } from 'antd';
+import { CopyOutlined, UserAddOutlined } from '@ant-design/icons';
 import { useSelector } from 'react-redux';
 import dayjs from 'dayjs';
 import api from '../../api/client';
 import { aed } from '../../utils/dirham';
+import CreateAgentModal from './CreateAgentModal';
 
-// Read-only: a super agent cannot add, edit or remove sub-agents. Agents join
-// by entering the Super Agent Code when they register. A small agency has the
-// same page with its own words: "agents" and "join code".
+// Read-only for a super agent: agents join by entering the Super Agent Code when they
+// register. A small agency has the same page with its own words ("agents", "join code")
+// and also creates new agents and removes them.
 export default function SubAgents() {
   const isSmallAgency = useSelector((s) => s.auth.user?.isSmallAgency);
   const [data, setData] = useState({ superAgentCode: '', subAgents: [] });
   const [earn, setEarn] = useState({ pending: 0, paid: 0, total: 0 });
   const [loading, setLoading] = useState(true);
+  const [createOpen, setCreateOpen] = useState(false);
 
-  useEffect(() => {
-    Promise.all([api.get('/super-agent/sub-agents'), api.get('/super-agent/earnings')])
-      .then(([a, b]) => { setData(a.data); setEarn(b.data); })
-      .catch(() => message.error('Failed to load'))
-      .finally(() => setLoading(false));
-  }, []);
+  const load = () => Promise.all([api.get('/super-agent/sub-agents'), api.get('/super-agent/earnings')])
+    .then(([a, b]) => { setData(a.data); setEarn(b.data); })
+    .catch(() => message.error('Failed to load'))
+    .finally(() => setLoading(false));
+
+  useEffect(() => { load(); }, []);
+
+  const removeAgent = async (row) => {
+    try {
+      await api.delete(`/small-agencies/mine/agents/${row._id}`);
+      message.success(`${row.name || row.email} is no longer your agent`);
+    } catch (err) {
+      message.error(err.response?.data?.message || 'Could not remove the agent');
+    }
+    await load();
+  };
 
   const copy = () => {
     navigator.clipboard?.writeText(data.superAgentCode).then(() => message.success('Code copied'));
@@ -35,7 +47,10 @@ export default function SubAgents() {
 
   return (
     <div>
-      <h2 style={{ margin: '0 0 16px', fontSize: 20, fontWeight: 600, color: '#0f172a' }}>{isSmallAgency ? 'My Agents' : 'My Sub-Agents'}</h2>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 16 }}>
+        <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, color: '#0f172a' }}>{isSmallAgency ? 'My Agents' : 'My Sub-Agents'}</h2>
+        {isSmallAgency && <Button type="primary" icon={<UserAddOutlined />} onClick={() => setCreateOpen(true)}>Create agent</Button>}
+      </div>
 
       <Alert
         type="info" showIcon style={{ marginBottom: 16 }}
@@ -46,7 +61,7 @@ export default function SubAgents() {
           </span>
         }
         description={isSmallAgency
-          ? 'Your agents join you with this code. They enter it when they register, or later in their settings, and you earn a commission on their approved leads.'
+          ? 'You can create new agents here. Agents who already have an account join you with this code: they enter it when they register, or later in their profile. You earn a commission on their approved leads.'
           : 'Share this code. Agents who enter it while registering are attached to you, and you earn a commission on their approved leads.'}
       />
 
@@ -68,15 +83,33 @@ export default function SubAgents() {
             { title: 'Leads', dataIndex: 'totalLeads', align: 'right' },
             { title: 'Approved', dataIndex: 'approvedLeads', align: 'right' },
             { title: 'Joined', dataIndex: 'createdAt', render: (v) => dayjs(v).format('D MMM YYYY') },
+            ...(isSmallAgency ? [{
+              title: '',
+              key: 'remove',
+              align: 'right',
+              render: (_, row) => (
+                <Popconfirm
+                  title={`Remove ${row.name || row.email} from your agents?`}
+                  description="You do not earn on their new leads any more. Leads already sent stay with you. They can join you again with your code."
+                  okText="Remove"
+                  okButtonProps={{ danger: true }}
+                  styles={{ root: { maxWidth: 320 } }}
+                  onConfirm={() => removeAgent(row)}
+                >
+                  <Button size="small" type="link" danger>Remove</Button>
+                </Popconfirm>
+              ),
+            }] : []),
           ]}
           scroll={{ x: 'max-content' }}
         />
       </div>
       <Typography.Paragraph type="secondary" style={{ marginTop: 10, fontSize: 12 }}>
         {isSmallAgency
-          ? 'Your agents are managed by MySilah. You do not see the phone and email of their customers.'
+          ? 'You do not see the phone and email of your agents\' customers.'
           : 'Sub-agents are managed by MySilah admin. Customer contact details and sub-agent commissions are not visible to you.'}
       </Typography.Paragraph>
+      {createOpen && <CreateAgentModal onClose={() => setCreateOpen(false)} onReload={load} />}
     </div>
   );
 }

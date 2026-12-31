@@ -29,8 +29,18 @@ const inactiveMessage = (user) => {
   if (user.registrationStatus === 'pending') return 'Account pending admin approval.';
   if (user.registrationStatus === 'rejected') return 'Account registration was rejected. Contact support.';
   if (user.emailVerifyToken) return 'Please verify your email address using the link we sent you before logging in.';
-  if (user.inviteToken) return 'Account not activated. Check your invite email.';
+  // An agent of a small agency is active from the start: switched off is switched off, also with an open invite.
+  if (user.inviteToken && user.role !== 'agent') return 'Account not activated. Check your invite email.';
   return DEACTIVATED_MESSAGE;
+};
+
+// An agent has a password now, so the invite link must not set another one. Not saved here.
+// Returns whether a link was open. An agency's link also activates it, so that one stays.
+const closeAgentInvite = (user) => {
+  if (user.role !== 'agent' || !user.inviteToken) return false;
+  user.inviteToken = undefined;
+  user.inviteTokenExpires = undefined;
+  return true;
 };
 
 // Whether this account may sign in or use a token. A deleted account never can, even if an admin
@@ -105,6 +115,7 @@ module.exports = {
   DELETED_EMAIL_MESSAGE,
   DELETED_MESSAGE,
   canSignIn,
+  closeAgentInvite,
   takenEmailMessage,
   generateSuperAgentCode,
   generateUniqueReferralCode,

@@ -3,11 +3,13 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const PhoneOtp = require('../models/PhoneOtp');
 const { signAuthToken, generateReferralCode } = require('../utils/token');
-const { canSignIn, generateSuperAgentCode, generateUniqueReferralCode, inactiveMessage, releaseSubAgents, takenEmailMessage } = require('../utils/superAgent');
+const { DEACTIVATED_MESSAGE, DELETED_MESSAGE, canSignIn, closeAgentInvite, generateSuperAgentCode, generateUniqueReferralCode, inactiveMessage, releaseSubAgents, takenEmailMessage } = require('../utils/superAgent');
 const { sendPasswordResetEmail, sendEmailVerification } = require('../utils/email');
 const coins = require('../services/coins.service');
 const { resolveUaepassFields, resolveVerifiedUaepass } = require('../utils/uaepassPrefill');
-const { uaepassTaken } = require('../utils/uaepassAccount');
+const { uaepassTaken, emiratesIdOwner, sameEmiratesId } = require('../utils/uaepassAccount');
+const { isValidUAEPhone, normalizePhone } = require('../utils/uaePhone');
+const { WITHOUT_SECRETS } = require('../utils/secretFields');
 const { sendWhatsAppOtp } = require('../services/whatsappOtp.service');
 const { sendPartnerWelcome } = require('../services/partnerWelcome.service');
 const { deleteFromS3, getFilename } = require('../middleware/upload.middleware');
@@ -76,7 +78,7 @@ const sanitizeFull = (user) => ({
 });
 
 const safeUser = async (id) =>
-  User.findById(id).select('-password -inviteToken -inviteTokenExpires').populate('agency', 'name email');
+  User.findById(id).select(WITHOUT_SECRETS).populate('agency', 'name email');
 
 // Shared with the UAE PASS code exchange so it returns the exact login shape.
 exports.sanitize = sanitize;
@@ -114,7 +116,7 @@ exports.registerAgent = async (req, res) => {
     if (exists) return res.status(409).json({ message: takenEmailMessage(exists) });
 
     if (emiratesId) {
-      const idExists = await User.findOne({ emiratesId });
+      const idExists = await emiratesIdOwner(User, emiratesId);
       if (idExists) return res.status(409).json({ message: 'A user is already registered with this Emirates ID' });
     }
     if (await uaepassTaken(User, { uaepassSub, uaepassUuid })) {
@@ -295,7 +297,7 @@ exports.registerAgency = async (req, res) => {
     if (exists) return res.status(409).json({ message: takenEmailMessage(exists) });
 
     if (emiratesId) {
-      const idExists = await User.findOne({ emiratesId });
+      const idExists = await emiratesIdOwner(User, emiratesId);
       if (idExists) return res.status(409).json({ message: 'A user is already registered with this Emirates ID' });
     }
     if (await uaepassTaken(User, { uaepassSub, uaepassUuid })) {
@@ -361,6 +363,17 @@ exports.login = async (req, res) => {
   }
 };
 
+// A token sent as anything but text would work as a database operator and match
+// somebody else's link.
+const isToken = (token) => typeof token === 'string' && token.length > 0;
+
+// An agent's account is active from the start (see agencyAgents.service createAgent), so
+// its link sets the password only: it never opens an account that was switched off since.
+const inviteBlocked = (user) => {
+  if (user.role !== 'agent' || canSignIn(user)) return null;
+  return user.isDeleted ? DELETED_MESSAGE : DEACTIVATED_MESSAGE;
+};
+
 /**
  * GET /api/auth/invite/:token  (public)
  */
@@ -372,7 +385,9 @@ exports.verifyInvite = async (req, res) => {
       inviteTokenExpires: { $gt: new Date() },
     });
     if (!user) return res.status(400).json({ message: 'Invalid or expired invite' });
-    res.json({ email: user.email, role: user.role });
+    if (inviteBlocked(user)) return res.status(403).json({ message: inviteBlocked(user) });
+    // An agent was created with a name and a mobile number (small agency): shown to check them.
+    res.json({ email: user.email, role: user.role, ...(user.role === 'agent' ? { name: user.name, phone: user.phone } : {}) });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -384,21 +399,26 @@ exports.verifyInvite = async (req, res) => {
 exports.setPassword = async (req, res) => {
   try {
     const { token, password, name, phone } = req.body;
-    if (!token || !password) return res.status(400).json({ message: 'Token and password are required' });
+    if (!isToken(token) || !password) return res.status(400).json({ message: 'Token and password are required' });
+    if (typeof password !== 'string' || password.length < 6) return res.status(400).json({ message: 'Password must be at least 6 characters' });
 
     const user = await User.findOne({
       inviteToken: token,
       inviteTokenExpires: { $gt: new Date() },
     });
     if (!user) return res.status(400).json({ message: 'Invalid or expired invite' });
+    if (inviteBlocked(user)) return res.status(403).json({ message: inviteBlocked(user) });
+    const isAgent = user.role === 'agent';
+    if (isAgent && phone && !isValidUAEPhone(phone)) return res.status(400).json({ message: 'Please enter a valid UAE mobile number (05X XXX XXXX)' });
 
     user.password = password;
     if (name) user.name = name;
-    if (phone) user.phone = phone;
-    user.isActive = true;
+    if (phone) user.phone = isAgent ? normalizePhone(phone) : phone;
+    if (!isAgent) user.isActive = true;
     user.inviteToken = undefined;
     user.inviteTokenExpires = undefined;
     await user.save();
+    if (isAgent) sendPartnerWelcome(user).catch(() => {});
 
     const authToken = signAuthToken(user);
     const full = await safeUser(user._id);
@@ -426,7 +446,7 @@ exports.me = async (req, res) => {
 exports.getProfile = async (req, res) => {
   try {
     const user = await User.findById(req.user._id)
-      .select('-password -inviteToken -inviteTokenExpires')
+      .select(WITHOUT_SECRETS)
       .populate('agency', 'name email phone')
       .populate('referredBy', 'name email referralCode')
       .populate('superAgent', 'name companyName superAgentCode isSmallAgency')
@@ -447,9 +467,26 @@ exports.updateProfile = async (req, res) => {
     const user = await User.findById(req.user._id);
     if (!user) return res.status(404).json({ message: 'User not found' });
 
+    // UAE PASS opens the agent account with the same Emirates ID and mobile number (findLinkedAccount). An agent knows
+    // both of a customer, so an agent never types them here: MySilah or UAE PASS changes them.
+    const typedPhone = String(phone ?? '').trim();
+    const newPhone = phone !== undefined && typedPhone !== (user.phone || '');
+    const newEmiratesId = emiratesId !== undefined && !sameEmiratesId(emiratesId, user.emiratesId);
+    if (user.role === 'agent' && (newPhone || newEmiratesId)) {
+      return res.status(400).json({ message: 'Your mobile number and Emirates ID cannot be changed here. For help, contact support@mysilah.ae' });
+    }
+
     if (name !== undefined && name.trim()) user.name = name.trim();
-    if (phone !== undefined) user.phone = phone.trim();
-    if (emiratesId !== undefined) user.emiratesId = emiratesId.trim() || null;
+    if (newPhone) user.phone = typedPhone;
+    if (newEmiratesId) {
+      if (user.emiratesId && (user.uaepassSub || user.uaepassUuid)) {
+        return res.status(400).json({ message: 'Your Emirates ID comes from UAE PASS and cannot be changed here' });
+      }
+      if (await emiratesIdOwner(User, emiratesId, user._id)) {
+        return res.status(409).json({ message: 'Another account already has this Emirates ID' });
+      }
+      user.emiratesId = String(emiratesId ?? '').trim() || null;
+    }
 
     if (req.file) {
       if (user.avatar) deleteFromS3('avatars', user.avatar);
@@ -462,11 +499,12 @@ exports.updateProfile = async (req, res) => {
     if (newPassword) {
       if (newPassword.length < 6) return res.status(400).json({ message: 'New password must be at least 6 characters' });
       user.password = newPassword;
+      closeAgentInvite(user);
     }
 
     await user.save();
     const updated = await User.findById(user._id)
-      .select('-password -inviteToken -inviteTokenExpires')
+      .select(WITHOUT_SECRETS)
       .populate('agency', 'name email phone')
       .populate('referredBy', 'name email referralCode');
     res.json({ user: sanitizeFull(updated) });
@@ -524,7 +562,7 @@ exports.updateBankDetails = async (req, res) => {
     await user.save();
 
     const updated = await User.findById(user._id)
-      .select('-password -inviteToken -inviteTokenExpires')
+      .select(WITHOUT_SECRETS)
       .populate('bankDetails.verifiedBy', 'name email');
     res.json({ bankDetails: updated.bankDetails });
   } catch (err) {
@@ -597,8 +635,8 @@ exports.deleteAccount = async (req, res) => {
 exports.resetPassword = async (req, res) => {
   try {
     const { token, password } = req.body;
-    if (!token || !password) return res.status(400).json({ message: 'Token and password are required' });
-    if (password.length < 6) return res.status(400).json({ message: 'Password must be at least 6 characters' });
+    if (!isToken(token) || !password) return res.status(400).json({ message: 'Token and password are required' });
+    if (typeof password !== 'string' || password.length < 6) return res.status(400).json({ message: 'Password must be at least 6 characters' });
 
     const user = await User.findOne({
       resetPasswordToken: token,
@@ -609,7 +647,10 @@ exports.resetPassword = async (req, res) => {
     user.password = password;
     user.resetPasswordToken = undefined;
     user.resetPasswordExpires = undefined;
+    // The first password of an agent a small agency created: the welcome was waiting for it.
+    const firstPassword = closeAgentInvite(user);
     await user.save();
+    if (firstPassword && canSignIn(user)) sendPartnerWelcome(user).catch(() => {});
 
     res.json({ message: 'Password reset successful. You can now log in.' });
   } catch (err) {

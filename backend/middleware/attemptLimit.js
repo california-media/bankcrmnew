@@ -63,4 +63,9 @@ const authLimits = {
   resetPassword: limitAttempts({ windowMs: 15 * MIN, perIp: 10 }),
 };
 
-module.exports = { limitAttempts, authLimits };
+// New agents created by the owner of a small agency: each one sends an email.
+const createAgentLimit = limitAttempts({
+  windowMs: 60 * MIN, perIp: 100, perAccount: 30, account: (req) => String(req.user._id), failuresOnly: false,
+});
+
+module.exports = { limitAttempts, authLimits, createAgentLimit };

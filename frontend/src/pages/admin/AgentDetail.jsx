@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useParams, Link, useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import { useSelector } from 'react-redux';
-import { Card, Row, Col, Tag, Table, Typography, Button, Skeleton, Divider, Modal, Form, Input, Popconfirm, Tabs, message } from 'antd';
+import { Card, Row, Col, Tag, Table, Typography, Button, Skeleton, Divider, Modal, Form, Input, Popconfirm, Tabs, Tooltip, message } from 'antd';
 import {
   ArrowLeftOutlined, BankOutlined, UserOutlined, LockOutlined,
   CheckCircleOutlined, DollarOutlined, AuditOutlined, ClockCircleOutlined, EditOutlined,
-  FilePdfOutlined, FileImageOutlined, CloseCircleOutlined, ApartmentOutlined,
+  FilePdfOutlined, FileImageOutlined, CloseCircleOutlined, ApartmentOutlined, UserAddOutlined,
 } from '@ant-design/icons';
 import api from '../../api/client';
 import { aed } from '../../utils/dirham';
@@ -13,6 +13,7 @@ import { PrivateFileLink } from '../../components/PrivateFile';
 import { ACCOUNT_STATUS_LABELS, accountStatus } from '../../utils/accountStatus';
 import { canChangeRates, canSeeRates, partnerName } from '../../utils/smallAgencyRates';
 import MakeSuperAgentModal from './MakeSuperAgentModal';
+import AddAgencyAgentModal from './AddAgencyAgentModal';
 import RatesTab from './smallAgency/RatesTab';
 import SlabEditor from './smallAgency/SlabEditor';
 import HistoryTab from './smallAgency/HistoryTab';
@@ -76,6 +77,7 @@ export default function AgentDetail() {
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
   const [superOpen, setSuperOpen] = useState(false);
+  const [addAgentOpen, setAddAgentOpen] = useState(false);
   const [form] = Form.useForm();
 
   const load = () => api.get(`/admin/agents/${id}`).then((res) => { setData(res.data); return res.data; });
@@ -99,6 +101,7 @@ export default function AgentDetail() {
   const hasBankDetails = !!(bd.iban || bd.accountNumber);
   const isSmallAgency = !!agent.isSmallAgency;
   const isSuperAdmin = user?.role === 'admin' && !user.adminScope;
+  const canMoveAgents = isSmallAgency && isSuperAdmin;
   const hasTabs = isSmallAgency && canSeeRates(user);
   const wantedTab = searchParams.get('tab');
   const tab = hasTabs && SMALL_AGENCY_TABS.some((t) => t.key === wantedTab) ? wantedTab : 'profile';
@@ -134,6 +137,16 @@ export default function AgentDetail() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const removeAgent = async (row) => {
+    try {
+      await api.delete(`/small-agencies/${id}/agents/${row._id}`);
+      message.success(`${row.name || row.email} works directly with MySilah now`);
+    } catch (err) {
+      message.error(err.response?.data?.message || 'Could not remove the agent');
+    }
+    await load().catch(() => message.error('Please reload the page'));
   };
 
   const verify = async (action, reason) => {
@@ -408,6 +421,11 @@ export default function AgentDetail() {
           style={{ borderRadius: 16, border: '1px solid #e2e8f0', marginTop: 16 }}
           styles={{ header: { borderBottom: '1px solid #f1f5f9' } }}
           title={<span style={{ fontWeight: 700 }}>{isSmallAgency ? 'Agents' : 'Sub-Agents'} ({subAgents.length})</span>}
+          extra={canMoveAgents && (
+            <Tooltip title={agent.isActive ? '' : 'This small agency is not active'}>
+              <Button size="small" icon={<UserAddOutlined />} disabled={!agent.isActive} onClick={() => setAddAgentOpen(true)}>Add agent</Button>
+            </Tooltip>
+          )}
         >
           <Table
             size="small" rowKey="_id" dataSource={subAgents} pagination={false}
@@ -419,10 +437,30 @@ export default function AgentDetail() {
               { title: 'Email', dataIndex: 'email' },
               { title: 'Status', dataIndex: 'isActive', render: (v) => <Tag color={v ? 'green' : 'default'}>{v ? 'Active' : 'Inactive'}</Tag> },
               { title: 'Joined', dataIndex: 'createdAt', render: (d) => new Date(d).toLocaleDateString() },
+              ...(canMoveAgents ? [{
+                title: '',
+                key: 'remove',
+                align: 'right',
+                // The row opens the agent: not with a click in this cell.
+                onCell: () => ({ onClick: (e) => e.stopPropagation(), style: { cursor: 'default' } }),
+                render: (_, row) => (
+                  <Popconfirm
+                    title={`Remove ${row.name || row.email} from ${partnerName(agent)}?`}
+                    description="New leads go to MySilah directly and can earn a different amount. Leads already sent do not change."
+                    okText="Remove"
+                    okButtonProps={{ danger: true }}
+                    styles={{ root: { maxWidth: 320 } }}
+                    onConfirm={() => removeAgent(row)}
+                  >
+                    <Button size="small" type="link" danger>Remove</Button>
+                  </Popconfirm>
+                ),
+              }] : []),
             ]}
           />
         </Card>
       )}
+      {addAgentOpen && <AddAgencyAgentModal agency={agent} onClose={() => setAddAgentOpen(false)} onReload={load} />}
 
       {/* Recent Leads */}
       <Card

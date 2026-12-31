@@ -143,7 +143,9 @@ function AdminAgents({ superOnly = false, smallAgencies = false }) {
   };
 
   const onEdit = async () => {
-    const values = await editForm.validateFields();
+    const { superAgentCode, ...values } = await editForm.validateFields();
+    // Only when it was changed here: the agent may have been added to a small agency or removed since the list was loaded.
+    if ((superAgentCode || '') !== (editTarget.superAgent?.superAgentCode || '')) values.superAgentCode = superAgentCode;
     setSaving(true);
     try {
       await api.patch(`/admin/agents/${editTarget._id}`, values);

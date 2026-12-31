@@ -11,10 +11,11 @@ import {
   DeleteOutlined, WarningOutlined, CameraOutlined, InfoCircleOutlined, UploadOutlined,
   FilePdfOutlined, FileImageOutlined, CheckCircleOutlined, CloseCircleOutlined, ClockCircleOutlined,
 } from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { updateProfile, logout } from '../store/slices/authSlice';
 import api from '../api/client';
 import { PrivateFileLink } from '../components/PrivateFile';
+import UaePassConnect from '../components/UaePassConnect';
 
 const UPLOADS_BASE = import.meta.env.VITE_UPLOADS_BASE || (import.meta.env.VITE_API_URL || 'http://localhost:5000/api').replace(/\/api$/, '/uploads');
 
@@ -142,6 +143,9 @@ export default function Profile() {
   const navigate = useNavigate();
   const { user: authUser } = useSelector((s) => s.auth);
 
+  const [searchParams, setSearchParams] = useSearchParams();
+  // UAE PASS sends the browser back here with the result: kept for this visit, taken out of the address.
+  const [uaePassResult]               = useState(() => searchParams.get('uaepass'));
   const [profile, setProfile]         = useState(null);
   const [coinBalance, setCoinBalance] = useState(null);
   const [loading, setLoading]         = useState(true);
@@ -197,6 +201,9 @@ export default function Profile() {
   };
 
   useEffect(() => { load(); }, []);
+  useEffect(() => {
+    if (searchParams.has('uaepass')) setSearchParams((p) => { p.delete('uaepass'); return p; }, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   const startEdit = () => {
     infoForm.setFieldsValue({ name: profile.name, phone: profile.phone || '', emiratesId: profile.emiratesId || '' });
@@ -481,6 +488,13 @@ export default function Profile() {
               </div>
             )}
           </Section>
+
+          {role === 'agent' && (
+            <Section>
+              <SectionHeader title="Sign in with UAE PASS" />
+              <UaePassConnect connected={!!profile.uaepassSub} result={uaePassResult} />
+            </Section>
+          )}
 
           {/* Bank details — agents only */}
           {role === 'agent' && (
